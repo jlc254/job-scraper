@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import types
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 import pytest
 
@@ -33,7 +34,12 @@ class FakeNeonError(RuntimeError):
 @pytest.fixture
 def neon(monkeypatch):
     """A fake storage.neon so these tests need neither psycopg nor a database."""
-    state: dict = {"rows": {}, "pruned": None}
+    state: dict = {"rows": {}, "expected": {}, "pruned": None}
+
+    class Baseline(NamedTuple):
+        live: int
+        expected: int
+        last_published: datetime | None
 
     class Publisher:
         def __init__(self, dsn): ...
@@ -43,6 +49,10 @@ def neon(monkeypatch):
         def __exit__(self, *a): ...
         def count_jobs(self, profile):
             return len(state["rows"].get(profile, []))
+
+        def publish_baseline(self, profile, settings):
+            live = len(state["rows"].get(profile, []))
+            return Baseline(live, state["expected"].get(profile, live), None)
 
         def replace_jobs(self, columns, rows, *, profile, run_start, sheet_rows):
             assert all(r["profile"] == profile for r in rows)
@@ -74,6 +84,36 @@ def test_same_job_id_in_two_profiles_stays_separate(neon):
         == 0
     )
     assert neon["rows"] == {"support": ["j1"], "community": ["j1"]}
+
+
+def test_guard_counts_only_rows_still_inside_the_age_window(neon):
+    # The 2026-11-27 juliet replay: 95 live rows, 47 still inside the 30-day window,
+    # 45 publishable. Comparing 45 against the raw 95 used to refuse this.
+    neon["rows"]["support"] = [f"old{i}" for i in range(95)]
+    neon["expected"]["support"] = 47
+    code = run_publish(
+        loaders={"support": lambda: [row(i) for i in range(45)]},
+        dsn="x",
+        settings=PublishSettings(),
+        now=NOW,
+        out=lambda _: None,
+    )
+    assert code == 0
+    assert len(neon["rows"]["support"]) == 45
+
+
+def test_guard_still_blocks_a_collapse_inside_the_age_window(neon):
+    neon["rows"]["support"] = [f"j{i}" for i in range(95)]
+    neon["expected"]["support"] = 47
+    code = run_publish(
+        loaders={"support": lambda: [row(i) for i in range(10)]},
+        dsn="x",
+        settings=PublishSettings(),
+        now=NOW,
+        out=lambda _: None,
+    )
+    assert code == 6
+    assert len(neon["rows"]["support"]) == 95  # untouched
 
 
 def test_a_collapsed_profile_is_blocked_but_the_other_still_publishes(neon):

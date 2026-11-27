@@ -15,7 +15,10 @@ import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from jobscraper.publish import PublishSettings
 
 import psycopg
 from psycopg import sql
@@ -31,6 +34,18 @@ _CASTS: dict[str, str] = {
 
 class NeonError(RuntimeError):
     """A Neon connection or write failed. The message never contains secrets."""
+
+
+class PublishBaseline(NamedTuple):
+    """What the guard needs to know before replacing a profile's rows.
+
+    `live` is every row Neon holds for the profile. `expected` is how many of those a healthy
+    Sheet read could still produce today: inside the age window, or carrying a kept status.
+    """
+
+    live: int
+    expected: int
+    last_published: datetime | None
 
 
 def _safe(exc: Exception) -> str:
@@ -91,6 +106,33 @@ class NeonPublisher:
         except psycopg.Error as exc:
             raise NeonError(f"count failed: {_safe(exc)}") from None
         return int(row[0]) if row else 0
+
+    def publish_baseline(self, profile: str, settings: PublishSettings) -> PublishBaseline:
+        """One round trip: live rows, rows a healthy read could produce today, last publish.
+
+        The guard used to compare against the raw live count, which turns any idle period into a
+        false collapse: the window keeps ageing rows out while nothing is publishing. Counting
+        the rows still inside the window (or kept by status) gives a time-adjusted baseline.
+        """
+        keep = [s.casefold() for s in settings.keep_statuses]
+        try:
+            row = (
+                self._require()
+                .execute(
+                    "SELECT count(*), "
+                    "count(*) FILTER (WHERE first_seen >= now() - make_interval(days => %s) "
+                    "OR lower(application_status) = ANY(%s)), "
+                    "(SELECT max(published_at) FROM publish_meta WHERE profile = %s) "
+                    "FROM jobs WHERE profile = %s",
+                    (settings.max_age_days, keep, profile, profile),
+                )
+                .fetchone()
+            )
+        except psycopg.Error as exc:
+            raise NeonError(f"baseline read failed: {_safe(exc)}") from None
+        if row is None:
+            return PublishBaseline(0, 0, None)
+        return PublishBaseline(int(row[0]), int(row[1]), row[2])
 
     def prune_profiles(self, keep: Sequence[str]) -> int:
         """Delete rows and meta of profiles that are no longer enabled (doc 15, D33).

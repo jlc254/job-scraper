@@ -92,8 +92,14 @@ def run_publish(
         with NeonPublisher(dsn) as publisher:
             for profile, plan in plans.items():
                 try:
+                    baseline = publisher.publish_baseline(profile, settings)
                     check_guard(
-                        len(plan.rows), publisher.count_jobs(profile), settings, force=force
+                        len(plan.rows),
+                        expected=baseline.expected,
+                        live=baseline.live,
+                        settings=settings,
+                        force=force,
+                        last_published=baseline.last_published,
                     )
                     deleted = publisher.replace_jobs(
                         COLUMNS,
