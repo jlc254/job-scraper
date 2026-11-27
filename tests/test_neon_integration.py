@@ -65,6 +65,17 @@ def test_publish_twice_is_idempotent():
     assert count() == 3 and deleted == 0
 
 
+def test_publish_state_matches_the_rows_just_written():
+    plan = rows("a", "b", "c", now=RUN1)
+    with NeonPublisher(DSN) as pub:
+        pub.replace_jobs(
+            COLUMNS, plan.rows, profile="support", run_start=RUN1, sheet_rows=len(plan.rows)
+        )
+    with NeonPublisher(DSN) as pub:
+        state = pub.publish_state("support")
+    assert state.live == state.recorded == len(plan.rows)
+
+
 def test_removed_row_is_deleted_on_next_publish():
     with NeonPublisher(DSN) as pub:
         pub.replace_jobs(

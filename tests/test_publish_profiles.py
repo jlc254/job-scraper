@@ -10,7 +10,7 @@ from typing import NamedTuple
 import pytest
 
 from jobscraper.publish import COLUMNS, PublishSettings, build_rows
-from jobscraper.publish_cli import run_publish
+from jobscraper.publish_cli import EXIT_NEON, run_publish
 
 NOW = datetime(2026, 10, 16, 9, tzinfo=UTC)
 
@@ -34,12 +34,16 @@ class FakeNeonError(RuntimeError):
 @pytest.fixture
 def neon(monkeypatch):
     """A fake storage.neon so these tests need neither psycopg nor a database."""
-    state: dict = {"rows": {}, "expected": {}, "pruned": None}
+    state: dict = {"rows": {}, "expected": {}, "pruned": None, "publish_state": {}}
 
     class Baseline(NamedTuple):
         live: int
         expected: int
         last_published: datetime | None
+
+    class PublishState(NamedTuple):
+        live: int
+        recorded: int | None
 
     class Publisher:
         def __init__(self, dsn): ...
@@ -58,6 +62,13 @@ def neon(monkeypatch):
             assert all(r["profile"] == profile for r in rows)
             state["rows"][profile] = [r["job_id"] for r in rows]
             return 0
+
+        def publish_state(self, profile):
+            override = state["publish_state"].get(profile)
+            if override is not None:
+                return PublishState(*override)
+            live = len(state["rows"].get(profile, []))
+            return PublishState(live, live)
 
         def prune_profiles(self, keep):
             state["pruned"] = list(keep)
@@ -125,6 +136,22 @@ def test_a_collapsed_profile_is_blocked_but_the_other_still_publishes(neon):
     assert code == 6
     assert len(neon["rows"]["community"]) == 20  # untouched
     assert len(neon["rows"]["support"]) == 12
+
+
+def test_post_publish_state_mismatch_fails_and_logs_summary(neon):
+    neon["publish_state"]["support"] = (3, 2)
+    lines: list[str] = []
+    code = run_publish(
+        loaders={"support": lambda: [row(1)]},
+        dsn="x",
+        settings=PublishSettings(),
+        now=NOW,
+        out=lines.append,
+    )
+    output = "\n".join(lines)
+    assert code == EXIT_NEON
+    assert '"ok": false' in output
+    assert '"recorded": 2' in output
 
 
 def test_unreadable_sheet_never_prunes(neon):

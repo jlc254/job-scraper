@@ -9,6 +9,7 @@ row-count guard refused. With several profiles the worst code wins, and every pr
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -120,6 +121,27 @@ def run_publish(
                     f"[{profile}] Neon updated: {len(plan.rows)} jobs live, "
                     f"{deleted} stale rows removed."
                 )
+                state = publisher.publish_state(profile)
+                ok = state.recorded is not None and state.recorded == state.live
+                out(
+                    "summary: "
+                    + json.dumps(
+                        {
+                            "event": "publish",
+                            "profile": profile,
+                            "live": state.live,
+                            "recorded": state.recorded,
+                            "ok": ok,
+                        },
+                        sort_keys=True,
+                    )
+                )
+                if not ok:
+                    out(
+                        f"[{profile}] Post-publish state mismatch: "
+                        f"live={state.live}, recorded={state.recorded}."
+                    )
+                    worst = max(worst, EXIT_NEON)
             if worst == EXIT_OK and prune_keep:
                 removed = publisher.prune_profiles(list(prune_keep))
                 if removed:

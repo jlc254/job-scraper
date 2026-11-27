@@ -48,6 +48,16 @@ class PublishBaseline(NamedTuple):
     last_published: datetime | None
 
 
+class PublishState(NamedTuple):
+    """What Neon holds for a profile after a publish attempt.
+
+    `recorded` is None when the profile has no publish_meta row.
+    """
+
+    live: int
+    recorded: int | None
+
+
 def _safe(exc: Exception) -> str:
     code = getattr(exc, "sqlstate", None)
     return f"{type(exc).__name__}" + (f" (SQLSTATE {code})" if code else "")
@@ -133,6 +143,24 @@ class NeonPublisher:
         if row is None:
             return PublishBaseline(0, 0, None)
         return PublishBaseline(int(row[0]), int(row[1]), row[2])
+
+    def publish_state(self, profile: str) -> PublishState:
+        """Read back live rows and the recorded count in one round trip."""
+        try:
+            row = (
+                self._require()
+                .execute(
+                    "SELECT (SELECT count(*) FROM jobs WHERE profile = %s), "
+                    "(SELECT job_count FROM publish_meta WHERE profile = %s)",
+                    (profile, profile),
+                )
+                .fetchone()
+            )
+        except psycopg.Error as exc:
+            raise NeonError(f"state read failed: {_safe(exc)}") from None
+        if row is None:
+            return PublishState(0, None)
+        return PublishState(int(row[0]), int(row[1]) if row[1] is not None else None)
 
     def prune_profiles(self, keep: Sequence[str]) -> int:
         """Delete rows and meta of profiles that are no longer enabled (doc 15, D33).
