@@ -7,6 +7,9 @@ in CI). Never point it at your Neon dev or production branch: the tests drop and
 from __future__ import annotations
 
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -36,12 +39,12 @@ def fresh_schema():
     yield
 
 
-def rows(*ids: str, now: datetime):
+def rows(*ids: str, now: datetime, profile: str = "support"):
     sheet = [
         make_row(job_id=i, job_url=f"https://example.com/{i}", first_seen=now.isoformat())
         for i in ids
     ]
-    return build_rows(sheet, SETTINGS, now, "support")
+    return build_rows(sheet, SETTINGS, now, profile)
 
 
 def count(profile: str = "support") -> int:
@@ -101,3 +104,45 @@ def test_types_round_trip():
             "search @@ plainto_tsquery('english','customer') FROM jobs"
         ).fetchone()
     assert skills == ["excel", "english"] and float(score) == 68.0 and version == 2 and hit
+
+
+def _hold_profile_lock(profile: str, acquired: threading.Event) -> None:
+    """Hold a transaction-scoped publish lock until the waiter should have blocked."""
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        with conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (profile,))
+            acquired.set()
+            time.sleep(0.6)
+
+
+def _publish_while_locked(publish_profile: str, held_profile: str, plan) -> float:
+    acquired = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        holder = pool.submit(_hold_profile_lock, held_profile, acquired)
+        assert acquired.wait(5), "lock holder never acquired the lock"
+        started = time.monotonic()
+        with NeonPublisher(DSN) as pub:
+            pub.replace_jobs(
+                COLUMNS,
+                plan.rows,
+                profile=publish_profile,
+                run_start=RUN1,
+                sheet_rows=len(plan.rows),
+            )
+        elapsed = time.monotonic() - started
+        holder.result(timeout=5)
+    return elapsed
+
+
+def test_concurrent_publishes_same_profile_serialize():
+    plan = rows("a", "b", now=RUN1)
+    elapsed = _publish_while_locked("support", "support", plan)
+    assert elapsed >= 0.3
+    assert count("support") == len(plan.rows)
+
+
+def test_concurrent_publishes_for_different_profiles_do_not_block():
+    plan = rows("a", now=RUN1, profile="research")
+    elapsed = _publish_while_locked("research", "support", plan)
+    assert elapsed < 0.2
+    assert count("research") == len(plan.rows)

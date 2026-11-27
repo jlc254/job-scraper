@@ -167,6 +167,8 @@ class NeonPublisher:
         Everything happens in one transaction. Every row must carry the same `profile`.
         Every value is a bound parameter and column names are composed as identifiers.
         `run_start` must equal `published_at` on the rows.
+        Two publishes for the same profile serialize; different profiles do not block.
+        The lock releases on commit or rollback.
         """
         cols = sql.SQL(", ").join(sql.Identifier(c) for c in columns)
         values = sql.SQL(", ").join(
@@ -188,6 +190,7 @@ class NeonPublisher:
         try:
             with conn.transaction():
                 with conn.cursor() as cur:
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (profile,))
                     for start in range(0, len(rows), batch_size):
                         batch = rows[start : start + batch_size]
                         cur.executemany(
