@@ -127,6 +127,18 @@ jobs:
             python main.py publish
           fi
 
+      # Freshness, storage and branch-cap postcondition. Runs even when Publish failed, so a
+      # stale heartbeat is still reported; the install guard keeps it off missing packages.
+      # Placed before the failure alert so a health problem raises the alert too.
+      - name: Database health
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          NEON_DATABASE_URL_PUBLISHER: ${{ secrets.NEON_DATABASE_URL_PUBLISHER }}
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: python scripts/db_health.py --max-age-hours 26 --max-branches 8 --max-storage-mb 700
+
       # Self-contained on purpose (no repo scripts, no Python packages), so it still works
       # when checkout or the install step is what failed. The token goes through curl's
       # config on stdin, so it never appears in the process list.
