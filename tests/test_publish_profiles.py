@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 from datetime import UTC, datetime
@@ -31,10 +32,21 @@ class FakeNeonError(RuntimeError):
     pass
 
 
+class FakeStaleRunError(RuntimeError):
+    pass
+
+
 @pytest.fixture
 def neon(monkeypatch):
     """A fake storage.neon so these tests need neither psycopg nor a database."""
-    state: dict = {"rows": {}, "expected": {}, "pruned": None, "publish_state": {}}
+    state: dict = {
+        "rows": {},
+        "expected": {},
+        "pruned": None,
+        "publish_state": {},
+        "publish_state_error": set(),
+        "stale": set(),
+    }
 
     class Baseline(NamedTuple):
         live: int
@@ -54,16 +66,29 @@ def neon(monkeypatch):
         def count_jobs(self, profile):
             return len(state["rows"].get(profile, []))
 
-        def publish_baseline(self, profile, settings):
+        def _baseline(self, profile):
             live = len(state["rows"].get(profile, []))
             return Baseline(live, state["expected"].get(profile, live), None)
 
-        def replace_jobs(self, columns, rows, *, profile, run_start, sheet_rows):
+        def publish_baseline(self, profile, settings):
+            # fw0j: the baseline must be read inside replace_jobs' locked transaction,
+            # never before it, or two runs can pass the same stale count.
+            raise AssertionError("publish_baseline read outside the publish lock")
+
+        def replace_jobs(
+            self, columns, rows, *, profile, run_start, sheet_rows, settings=None, guard=None
+        ):
+            if profile in state["stale"]:
+                raise FakeStaleRunError("this run started before the last publish")
+            if guard is not None:
+                guard(self._baseline(profile))
             assert all(r["profile"] == profile for r in rows)
             state["rows"][profile] = [r["job_id"] for r in rows]
             return 0
 
         def publish_state(self, profile):
+            if profile in state["publish_state_error"]:
+                raise FakeNeonError("state read failed: OperationalError")
             override = state["publish_state"].get(profile)
             if override is not None:
                 return PublishState(*override)
@@ -76,6 +101,7 @@ def neon(monkeypatch):
 
     module = types.ModuleType("jobscraper.storage.neon")
     module.NeonError, module.NeonPublisher = FakeNeonError, Publisher
+    module.StaleRunError = FakeStaleRunError
     monkeypatch.setitem(sys.modules, "jobscraper.storage.neon", module)
     return state
 
@@ -97,7 +123,7 @@ def test_same_job_id_in_two_profiles_stays_separate(neon):
     assert neon["rows"] == {"support": ["j1"], "community": ["j1"]}
 
 
-def test_guard_counts_only_rows_still_inside_the_age_window(neon):
+def test_guard_uses_the_baseline_not_the_raw_live_count(neon):
     # The 2026-11-27 juliet replay: 95 live rows, 47 still inside the 30-day window,
     # 45 publishable. Comparing 45 against the raw 95 used to refuse this.
     neon["rows"]["support"] = [f"old{i}" for i in range(95)]
@@ -111,6 +137,76 @@ def test_guard_counts_only_rows_still_inside_the_age_window(neon):
     )
     assert code == 0
     assert len(neon["rows"]["support"]) == 45
+
+
+def test_guard_compares_publishable_rows_with_the_injected_baseline(neon):
+    # The fake's publish_baseline raises if it is called outside replace_jobs, so this
+    # also proves the CLI hands the guard the baseline it was given instead of re-reading.
+    neon["rows"]["support"] = [f"old{i}" for i in range(95)]
+    neon["expected"]["support"] = 47
+    code = run_publish(
+        loaders={"support": lambda: [row(i) for i in range(45)]},
+        dsn="x",
+        settings=PublishSettings(),
+        now=NOW,
+        out=lambda _: None,
+    )
+    assert code == 0
+    assert len(neon["rows"]["support"]) == 45
+
+
+def test_a_stale_run_skips_without_failing_or_overwriting(neon):
+    neon["rows"]["support"] = [f"j{i}" for i in range(20)]
+    neon["stale"].add("support")
+    lines: list[str] = []
+    code = run_publish(
+        loaders={
+            "support": lambda: [row(i) for i in range(12)],
+            "community": lambda: [row(1)],
+        },
+        dsn="x",
+        settings=PublishSettings(),
+        now=NOW,
+        out=lines.append,
+    )
+    assert code == 0
+    assert any("Skipped stale run" in line for line in lines)
+    # The newer publish that already committed is left untouched.
+    assert len(neon["rows"]["support"]) == 20
+    assert neon["rows"]["community"] == ["j1"]
+
+
+def test_a_state_read_failure_does_not_abort_later_profiles(neon):
+    neon["rows"]["support"] = [f"j{i}" for i in range(20)]
+    neon["publish_state_error"].add("support")
+    lines: list[str] = []
+    code = run_publish(
+        loaders={
+            "support": lambda: [row(i) for i in range(12)],
+            "community": lambda: [row(1)],
+        },
+        dsn="x",
+        settings=PublishSettings(),
+        now=NOW,
+        out=lines.append,
+    )
+    assert code == EXIT_NEON
+    assert neon["rows"]["community"] == ["j1"]
+    assert any("state read failed" in line for line in lines)
+
+
+def test_the_summary_line_is_bare_json(neon):
+    lines: list[str] = []
+    code = run_publish(
+        loaders={"support": lambda: [row(1)]},
+        dsn="x",
+        settings=PublishSettings(),
+        now=NOW,
+        out=lines.append,
+    )
+    assert code == 0
+    summaries = [json.loads(line) for line in lines if line.startswith("{")]
+    assert summaries and summaries[0]["event"] == "publish"
 
 
 def test_guard_still_blocks_a_collapse_inside_the_age_window(neon):

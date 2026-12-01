@@ -12,7 +12,7 @@ The transaction rolls back, so the dashboard keeps showing the previous data.
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -31,9 +31,33 @@ _CASTS: dict[str, str] = {
     "match_breakdown": "jsonb",
 }
 
+# `expected` mirrors `build_rows`: a row counts only if it is inside the age window (or kept
+# by status) AND its deadline has not passed in Africa/Nairobi, which is the timezone
+# `build_rows` uses for "today". Expired deadlines are dropped before the status rule there,
+# so a kept-status row with a past deadline cannot be published either.
+_BASELINE_SQL = """
+    SELECT count(*),
+           count(*) FILTER (
+               WHERE (first_seen >= now() - make_interval(days => %s)
+                      OR lower(application_status) = ANY(%s))
+                 AND (application_deadline IS NULL
+                      OR application_deadline >= (now() AT TIME ZONE 'Africa/Nairobi')::date)
+           ),
+           (SELECT max(published_at) FROM publish_meta WHERE profile = %s)
+    FROM jobs WHERE profile = %s
+"""
+
 
 class NeonError(RuntimeError):
     """A Neon connection or write failed. The message never contains secrets."""
+
+
+class StaleRunError(RuntimeError):
+    """A publish whose `run_start` predates the last committed publish for its profile.
+
+    Two runs for the same profile can overlap (a slow run plus its successor). The later
+    run must not overwrite the newer data it never saw, so the older run skips instead.
+    """
 
 
 class PublishBaseline(NamedTuple):
@@ -124,22 +148,26 @@ class NeonPublisher:
         false collapse: the window keeps ageing rows out while nothing is publishing. Counting
         the rows still inside the window (or kept by status) gives a time-adjusted baseline.
         """
-        keep = [s.casefold() for s in settings.keep_statuses]
         try:
-            row = (
-                self._require()
-                .execute(
-                    "SELECT count(*), "
-                    "count(*) FILTER (WHERE first_seen >= now() - make_interval(days => %s) "
-                    "OR lower(application_status) = ANY(%s)), "
-                    "(SELECT max(published_at) FROM publish_meta WHERE profile = %s) "
-                    "FROM jobs WHERE profile = %s",
-                    (settings.max_age_days, keep, profile, profile),
-                )
-                .fetchone()
-            )
+            return self._baseline_from(self._require(), profile, settings)
         except psycopg.Error as exc:
             raise NeonError(f"baseline read failed: {_safe(exc)}") from None
+
+    @staticmethod
+    def _baseline_from(
+        execute: psycopg.Connection[Any] | psycopg.Cursor[Any],
+        profile: str,
+        settings: PublishSettings,
+    ) -> PublishBaseline:
+        """Read the guard baseline through an existing connection or cursor.
+
+        `replace_jobs` calls this inside its locked transaction so the count cannot move
+        between the guard decision and the replacement.
+        """
+        keep = [s.casefold() for s in settings.keep_statuses]
+        row = execute.execute(
+            _BASELINE_SQL, (settings.max_age_days, keep, profile, profile)
+        ).fetchone()
         if row is None:
             return PublishBaseline(0, 0, None)
         return PublishBaseline(int(row[0]), int(row[1]), row[2])
@@ -189,15 +217,22 @@ class NeonPublisher:
         run_start: datetime,
         sheet_rows: int,
         batch_size: int = 200,
+        settings: PublishSettings | None = None,
+        guard: Callable[[PublishBaseline], None] | None = None,
     ) -> int:
         """Upsert this profile's rows, delete its rows not refreshed this run, update its meta.
 
         Everything happens in one transaction. Every row must carry the same `profile`.
         Every value is a bound parameter and column names are composed as identifiers.
         `run_start` must equal `published_at` on the rows.
+
         Two publishes for the same profile serialize; different profiles do not block.
-        The lock releases on commit or rollback.
+        The lock releases on commit or rollback. When `guard` is given, the baseline is read
+        and the guard runs *after* the lock is held, so two concurrent runs cannot both pass
+        against the same stale count. Raising from `guard` rolls the transaction back.
         """
+        if guard is not None and settings is None:
+            raise NeonError("a guard requires publish settings")
         cols = sql.SQL(", ").join(sql.Identifier(c) for c in columns)
         values = sql.SQL(", ").join(
             sql.SQL("%s::" + _CASTS[c]) if c in _CASTS else sql.SQL("%s") for c in columns
@@ -219,6 +254,17 @@ class NeonPublisher:
             with conn.transaction():
                 with conn.cursor() as cur:
                     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (profile,))
+                    row = cur.execute(
+                        "SELECT published_at FROM publish_meta WHERE profile = %s", (profile,)
+                    ).fetchone()
+                    if row is not None and row[0] is not None and run_start < row[0]:
+                        raise StaleRunError(
+                            f"this run started at {run_start.isoformat()}, before the last "
+                            f"publish at {row[0].isoformat()}; skipping so it cannot overwrite "
+                            "newer data"
+                        )
+                    if guard is not None and settings is not None:
+                        guard(self._baseline_from(cur, profile, settings))
                     for start in range(0, len(rows), batch_size):
                         batch = rows[start : start + batch_size]
                         cur.executemany(

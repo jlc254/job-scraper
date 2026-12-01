@@ -7,8 +7,9 @@ machine-readable.
 Inputs: `NEON_DATABASE_URL_PUBLISHER` (required), `NEON_API_KEY`/`NEON_PROJECT_ID`
 (optional; the branch check is skipped with a notice when either is absent).
 Outputs: `{"event": "db_health", "heartbeat": ..., "problems": [...]}` on stdout.
-Failure behavior: exit 0 when clean, 1 when any problem is reported, 2 when the check
-itself could not run. Connection strings are never printed.
+Failure behavior: exit 0 when clean, 1 when any problem is reported (including a configured
+branch check that could not run), 2 when the core check itself could not run. Connection
+strings are never printed.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import sys
 import urllib.request
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import psycopg
 
@@ -100,7 +102,7 @@ def _branch_count(api_key: str, project_id: str, api_base: str) -> int:
     for _ in range(100):
         url = f"{api_base.rstrip('/')}/projects/{project_id}/branches?limit=100"
         if cursor is not None:
-            url = f"{url}&cursor={cursor}"
+            url = f"{url}&cursor={quote(cursor, safe='')}"
         request = urllib.request.Request(  # noqa: S310 - https base, never a file URL
             url,
             headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
@@ -126,6 +128,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-storage-mb", type=int, default=700)
     args = parser.parse_args(argv)
 
+    for flag, value in (
+        ("--max-age-hours", args.max_age_hours),
+        ("--max-branches", args.max_branches),
+        ("--max-storage-mb", args.max_storage_mb),
+    ):
+        if value <= 0:
+            print(f"{flag} must be positive", file=sys.stderr)
+            return 2
+
     dsn = os.environ.get("NEON_DATABASE_URL_PUBLISHER", "").strip()
     if not dsn:
         print("NEON_DATABASE_URL_PUBLISHER is not set", file=sys.stderr)
@@ -139,23 +150,29 @@ def main(argv: list[str] | None = None) -> int:
     api_key = os.environ.get("NEON_API_KEY", "").strip()
     project_id = os.environ.get("NEON_PROJECT_ID", "").strip()
     branch_count: int | None = None
+    problems: list[str] = []
     if api_key and project_id:
         api_base = os.environ.get("NEON_API_BASE", "").strip() or NEON_API_BASE
         try:
             branch_count = _branch_count(api_key, project_id, api_base)
         except (OSError, ValueError) as exc:
+            # Configured credentials that fail must not look like a clean branch check:
+            # an unchecked branch cap is a real problem, not a silent skip.
             print(f"branch check failed: {type(exc).__name__}", file=sys.stderr)
+            problems.append(f"branch check failed: {type(exc).__name__}")
     else:
         print("branch check skipped: NEON_API_KEY/NEON_PROJECT_ID not set", file=sys.stderr)
 
-    problems = check(
-        datetime.now(UTC),
-        max_age_hours=args.max_age_hours,
-        storage_bytes=storage_bytes,
-        max_storage_mb=args.max_storage_mb,
-        branch_count=branch_count,
-        max_branches=args.max_branches,
-        ages=ages,
+    problems.extend(
+        check(
+            datetime.now(UTC),
+            max_age_hours=args.max_age_hours,
+            storage_bytes=storage_bytes,
+            max_storage_mb=args.max_storage_mb,
+            branch_count=branch_count,
+            max_branches=args.max_branches,
+            ages=ages,
+        )
     )
     print(
         json.dumps(

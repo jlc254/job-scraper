@@ -181,11 +181,74 @@ def test_main_requires_the_publisher_dsn(
 def test_main_fails_loudly_when_the_query_fails(
     publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def boom(dsn: str) -> tuple[dict[str, timedelta], int]:
-        raise db_health.psycopg.OperationalError("server closed the connection")
+    dsn = "postgresql://secret-user:secret-pass@example.invalid/db"
+
+    def boom(ignored: str) -> tuple[dict[str, timedelta], int]:
+        # The message embeds the DSN so the assertion below can actually fail if main()
+        # ever prints the exception text instead of only its type name.
+        raise db_health.psycopg.OperationalError(f"could not connect to {dsn}")
 
     monkeypatch.setattr(db_health, "_read_database", boom)
     assert db_health.main([]) == 2
     err = capsys.readouterr().err
     assert "database health query failed" in err
-    assert "postgresql://" not in err
+    assert dsn not in err
+    assert "secret-pass" not in err
+
+
+@pytest.mark.parametrize("flag", ["--max-age-hours", "--max-branches", "--max-storage-mb"])
+def test_main_rejects_non_positive_limits(
+    publisher_env: None, flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert db_health.main([flag, "0"]) == 2
+    err = capsys.readouterr().err
+    assert flag in err and "positive" in err
+
+
+def test_main_fails_when_a_configured_branch_check_fails(
+    publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NEON_API_KEY", "key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "proj")
+    monkeypatch.setattr(
+        db_health, "_read_database", lambda dsn: ({"juliet": timedelta(hours=2)}, 10 * MB)
+    )
+
+    def boom(api_key: str, project_id: str, api_base: str) -> int:
+        raise OSError("name resolution failed")
+
+    monkeypatch.setattr(db_health, "_branch_count", boom)
+    assert db_health.main([]) == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert any("branch" in p for p in payload["problems"])
+    assert "branch check failed" in captured.err
+
+
+def test_branch_pagination_cursor_is_url_encoded(monkeypatch: pytest.MonkeyPatch) -> None:
+    urls: list[str] = []
+    pages = [
+        {"branches": [{"id": "a"}], "pagination": {"next": "a+b/c=="}},
+        {"branches": [{"id": "b"}]},
+    ]
+
+    class Response:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return json.dumps(self._payload).encode()
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request: Any, timeout: int) -> Response:
+        urls.append(request.full_url)
+        return Response(pages[len(urls) - 1])
+
+    monkeypatch.setattr(db_health.urllib.request, "urlopen", fake_urlopen)
+    assert db_health._branch_count("key", "proj", "https://api.test/v2") == 2
+    assert "cursor=a%2Bb%2Fc%3D%3D" in urls[1]

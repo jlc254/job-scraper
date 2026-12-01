@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jobscraper.publish import (
     COLUMNS,
@@ -23,12 +23,36 @@ from jobscraper.publish import (
     check_guard,
 )
 
+if TYPE_CHECKING:  # psycopg is only imported for real publishes, so keep types out of runtime.
+    from jobscraper.storage.neon import PublishBaseline
+
 EXIT_OK = 0
 EXIT_CONFIG = 2
 EXIT_SHEET = 3
 EXIT_NEON = 6
 
 RowLoader = Callable[[], Iterable[Mapping[str, Any]]]
+
+
+def _publish_guard(
+    publishable: int, settings: PublishSettings, force: bool
+) -> Callable[[PublishBaseline], None]:
+    """Bind what the guard needs so `replace_jobs` can call it with just the locked baseline.
+
+    The callback is built per profile and runs inside that profile's locked transaction.
+    """
+
+    def guard(baseline: PublishBaseline) -> None:
+        check_guard(
+            publishable,
+            expected=baseline.expected,
+            live=baseline.live,
+            settings=settings,
+            force=force,
+            last_published=baseline.last_published,
+        )
+
+    return guard
 
 
 def run_publish(
@@ -87,31 +111,32 @@ def run_publish(
         return EXIT_CONFIG
 
     # Imported here so dry runs and unit tests do not need psycopg installed.
-    from jobscraper.storage.neon import NeonError, NeonPublisher
+    from jobscraper.storage.neon import NeonError, NeonPublisher, StaleRunError
 
     try:
         with NeonPublisher(dsn) as publisher:
             for profile, plan in plans.items():
+                publishable = len(plan.rows)
                 try:
-                    baseline = publisher.publish_baseline(profile, settings)
-                    check_guard(
-                        len(plan.rows),
-                        expected=baseline.expected,
-                        live=baseline.live,
-                        settings=settings,
-                        force=force,
-                        last_published=baseline.last_published,
-                    )
+                    # Baseline + guard run inside replace_jobs' locked transaction, so two
+                    # concurrent runs for the same profile cannot both pass on one stale count.
                     deleted = publisher.replace_jobs(
                         COLUMNS,
                         plan.rows,
                         profile=profile,
                         run_start=now,
                         sheet_rows=plan.sheet_rows,
+                        settings=settings,
+                        guard=_publish_guard(publishable, settings, force),
                     )
                 except GuardError as exc:
                     out(f"[{profile}] Guard: {exc}")
                     worst = max(worst, EXIT_NEON)
+                    continue
+                except StaleRunError as exc:
+                    # A newer run for this profile already committed. Overwriting it with
+                    # older rows would undo the newer publish, so this run skips cleanly.
+                    out(f"[{profile}] Skipped stale run: {exc}")
                     continue
                 except NeonError as exc:
                     out(f"[{profile}] Neon: {exc}")
@@ -121,11 +146,15 @@ def run_publish(
                     f"[{profile}] Neon updated: {len(plan.rows)} jobs live, "
                     f"{deleted} stale rows removed."
                 )
-                state = publisher.publish_state(profile)
+                try:
+                    state = publisher.publish_state(profile)
+                except NeonError as exc:
+                    out(f"[{profile}] Neon: {exc}")
+                    worst = max(worst, EXIT_NEON)
+                    continue
                 ok = state.recorded is not None and state.recorded == state.live
                 out(
-                    "summary: "
-                    + json.dumps(
+                    json.dumps(
                         {
                             "event": "publish",
                             "profile": profile,

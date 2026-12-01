@@ -233,6 +233,8 @@ def test_guard_message_names_the_window_and_the_last_publish():
     assert "(10)" in message
     assert "47" in message and "95" in message
     assert "30-day" in message
+    # fw12: `expected` is not just the age window, it also includes rows kept by status.
+    assert "kept by status" in message
     assert "2026-11-02" in message
     assert "--force" in message
 

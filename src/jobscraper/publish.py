@@ -279,10 +279,11 @@ def check_guard(
 ) -> None:
     """Refuse to replace a healthy copy with an empty or collapsed one.
 
-    `expected` is how many of this profile's rows are still inside the age window, so it is
-    roughly what a healthy Sheet read could produce today. `live` is every row Neon holds,
-    including rows the window has already aged out. Comparing against `live` alone turns any
-    idle period into a false collapse: the window keeps ageing rows out while nobody publishes.
+    `expected` is how many of this profile's rows a healthy Sheet read could still produce
+    today: inside the age window or kept by status, and not past its application deadline. `live`
+    is every row Neon holds, including rows the window has already aged out. Comparing against
+    `live` alone turns any idle period into a false collapse: the window keeps ageing rows out
+    while nobody publishes.
 
     Zero publishable rows is refused even with `force`, as long as Neon still holds enough rows
     to be worth protecting. A collapse below the ratio is refused unless `force`.
@@ -300,11 +301,14 @@ def check_guard(
     detail = f"Neon holds {live}"
     aged_out = live - expected
     if aged_out > 0:
-        detail += f", {aged_out} older than the {settings.max_age_days}-day window"
+        detail += (
+            f", {aged_out} no longer publishable today "
+            f"(outside the {settings.max_age_days}-day window, expired, or hidden by status)"
+        )
     if last_published is not None:
         detail += f"; last publish {last_published.strftime('%Y-%m-%d %H:%M UTC')}"
     raise GuardError(
         f"Publishable rows ({publishable}) are below {settings.guard_min_ratio:.0%} of the "
-        f"{expected} still inside the {settings.max_age_days}-day window ({detail}). "
-        "Rerun with --force if this clean-up is deliberate."
+        f"{expected} still inside the {settings.max_age_days}-day window or kept by status "
+        f"({detail}). Rerun with --force if this clean-up is deliberate."
     )
