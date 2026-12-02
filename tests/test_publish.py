@@ -197,20 +197,46 @@ def test_summary_text():
 
 def test_guard_zero_rows_blocked_even_with_force():
     with pytest.raises(GuardError):
-        check_guard(0, 25, SETTINGS)
+        check_guard(0, expected=25, live=25, settings=SETTINGS)
     with pytest.raises(GuardError):
-        check_guard(0, 25, SETTINGS, force=True)
+        check_guard(0, expected=25, live=25, settings=SETTINGS, force=True)
 
 
 def test_guard_collapse_blocked_unless_forced():
     with pytest.raises(GuardError):
-        check_guard(10, 25, SETTINGS)
-    check_guard(10, 25, SETTINGS, force=True)
+        check_guard(10, expected=25, live=25, settings=SETTINGS)
+    check_guard(10, expected=25, live=25, settings=SETTINGS, force=True)
 
 
 def test_guard_allows_exactly_half():
-    check_guard(13, 25, SETTINGS)  # 13 >= 12.5
-    check_guard(12, 24, SETTINGS)  # exactly 50%
+    check_guard(13, expected=25, live=25, settings=SETTINGS)  # 13 >= 12.5
+    check_guard(12, expected=24, live=24, settings=SETTINGS)  # exactly 50%
+
+
+def test_guard_ignores_rows_that_aged_out_of_the_window():
+    # The 2026-11-27 juliet replay: 95 live, 47 still inside the 30-day window,
+    # 45 publishable. Comparing against 95 would refuse; against 47 it passes.
+    check_guard(45, expected=47, live=95, settings=SETTINGS)
+
+
+def test_guard_still_blocks_a_mass_deactivation():
+    # Everything is inside the window, but half the rows went is_active=FALSE.
+    with pytest.raises(GuardError):
+        check_guard(10, expected=47, live=95, settings=SETTINGS)
+
+
+def test_guard_message_names_the_window_and_the_last_publish():
+    last = datetime(2026, 11, 2, 22, 17, tzinfo=UTC)
+    with pytest.raises(GuardError) as caught:
+        check_guard(10, expected=47, live=95, settings=SETTINGS, last_published=last)
+    message = str(caught.value)
+    assert "(10)" in message
+    assert "47" in message and "95" in message
+    assert "30-day" in message
+    # fw12: `expected` is not just the age window, it also includes rows kept by status.
+    assert "kept by status" in message
+    assert "2026-11-02" in message
+    assert "--force" in message
 
 
 # ---------- CLI runner ----------

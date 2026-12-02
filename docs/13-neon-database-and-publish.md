@@ -175,7 +175,7 @@ Dependency direction follows doc 11: `publish.py` depends on models and utils, `
 |---|---|
 | `python main.py publish --dry-run` | Reads the Sheet, applies rules, prints counts and a few sample rows. Connects to nothing, writes nothing |
 | `python main.py publish` | Full refresh into Neon |
-| `python main.py publish --force` | Skips the row-count guard (used after a deliberate big clean-up) |
+| `python main.py publish --force` | Skips the collapse guard only, never the zero-row guard (also the `force` input on a manual `publish` dispatch) |
  
 Exit codes: `0` ok, `2` configuration problem (including a missing secret), `3` could not read the Sheet, `6` Neon write failed.
  
@@ -228,10 +228,41 @@ ON CONFLICT (id) DO UPDATE SET published_at = EXCLUDED.published_at,
 - `ON CONFLICT` refreshes every pushed column, because the Sheet is authoritative (a status change in the Sheet must reach Neon). This is safe because Neon holds no user-owned data.
 - Rerunning with unchanged Sheet data leaves the same rows (only `published_at` moves), so it is idempotent.
 ### Guards
-1. Zero publishable rows while Neon currently holds 10 or more: abort, exit `6`, change nothing.
-2. Publishable rows below 50% of the current Neon count (when Neon holds 10 or more): abort unless `--force`.
+1. Zero publishable rows while Neon currently holds 10 or more: abort, exit `6`, change nothing. `--force` does not bypass this.
+2. Publishable rows below 50% of the **time-adjusted baseline** (when Neon holds 10 or more): abort unless `--force`.
+   - The baseline is how many of that profile's rows a healthy Sheet read could still produce today: rows whose `first_seen` is inside `publish.max_age_days` and whose `application_deadline` has not passed, plus rows kept whatever their age because their status is in `keep_statuses` (a passed deadline still disqualifies a row). One query reads it, with the live count and the last publish time, and it runs **inside** the same transaction and advisory lock as the replacement, so two concurrent runs for one profile can never both pass against the same stale count.
+   - It is deliberately **not** the raw row count. Comparing against the raw count turned every idle period into a false collapse: the age window keeps ageing rows out while nothing publishes. On 2026-11-27 juliet had 95 rows live, 47 inside the window and 45 publishable. A 50% rule scaled to 95 refuses below 47.5, so a healthy Sheet read failed only because a scheduling gap had aged rows out.
+   - A mass deactivation inside the window still trips the guard, because the baseline does not move with `is_active`.
+   - The refusal names the publishable count, the baseline, the live count, how many rows are no longer publishable, and the last publish time, so the cause is readable from the log alone.
+   - A run that started before another run already committed for the same profile is skipped rather than applied: it logs `Skipped stale run` and exits `0`, so an older read cannot overwrite a newer publish.
+   - `--force` is the `force` input on a manual `publish` dispatch, or `python main.py publish --force` locally. Use it only after confirming the Sheet read is healthy.
+   - `publish.max_age_days` (30) is intentionally shorter than `retention.job_days` (60): the Sheet keeps a longer history than the dashboard shows.
 3. A Sheet read error (exit `3`) happens before any connection to Neon is opened.
 4. First connect retries once with a short backoff, because compute may be waking from scale-to-zero. The connection string is never logged, and errors never include it.
+
+### When the pipeline has stopped running
+Symptom: a healthy Sheet read (`published + dropped == sheet rows`) followed by
+`[profile] Guard: Publishable rows (...) are below 50% of the N still inside the 30-day window or
+kept by status (Neon holds M, K no longer publishable today (...); last publish ...)` and exit `6`.
+
+A guard refusal is a **symptom, not a diagnosis**. It says this run would publish far fewer rows
+than the age window can still produce; it does not by itself prove that the pipeline stopped, that
+the Sheet is healthy, or that the rows are stale. Work through the evidence independently:
+1. Check the run history in Actions → daily-run against the expected twice-a-day schedule, and
+   compare `publish_meta.published_at` for the profile with the last successful run. A refusal is a
+   scheduling gap only when those two agree that nothing published for weeks.
+2. Rule out a real collapse before forcing anything: read the Sheet, confirm a full refresh
+   (`published + dropped == sheet rows`), and inspect why rows disappeared (mass deactivation,
+   source breakage, a filter change, or a truncated read). Forcing a genuine collapse republishes
+   the damage.
+3. Only once an independent completeness check confirms the Sheet is fine and the gap is on the
+   scheduling side, fix that side (Settings → Actions, billing, or a disabled schedule). Code cannot
+   detect or repair it.
+4. Then dispatch `publish` once with `force=true`. After one successful publish the baseline and the
+   raw count converge, and the ordinary rule applies again on the next run.
+5. Finally, confirm `HEALTHCHECK_URL` is set, and that its period plus grace covers two runs a day
+   (about 13 hours). The step prints a warning when it is missing, because with no dead-man's switch
+   a workflow that never starts is invisible.
 ### Workflow changes (`.github/workflows/daily.yml`)
 - New step `python main.py publish` **after** the `run` step and after the dead-man's-switch ping.
 - `NEON_DATABASE_URL_PUBLISHER` is exposed to that step only. The Phase 6 security tests that restrict which steps see secrets must be updated deliberately to allow exactly this one.
@@ -268,7 +299,7 @@ Build fixtures from the real sheet shape (a handful of rows, excerpts shortened,
 | Deadline yesterday, today, tomorrow (in EAT) | dropped, kept, kept |
 | 29-day, 31-day and 31-day-Applied rows | kept, dropped, kept |
 | `Ignored` and `Rejected` | dropped |
-| Guard cases | zero rows and a collapse abort. `--force` bypasses the collapse guard |
+| Guard cases | zero rows and a collapse abort. `--force` bypasses the collapse guard only. Rows that aged out of the window do not trip it; a mass deactivation inside the window does |
  
 ### Integration tests
 Run against a throwaway Neon branch (or a local Postgres in CI, which is the cleaner option since CI must not use live services):

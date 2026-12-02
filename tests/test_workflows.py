@@ -24,6 +24,7 @@ EXPRESSION_IN_SHELL = re.compile(r"\$\{\{[^}]*\}\}")
 DAILY_SECRET_STEPS = {
     "Run",
     "Alert on failure",
+    "Database health",
     "Ping dead-man's switch",
     "Ping dead-man's switch on failure",
     "Publish to Neon",
@@ -239,6 +240,29 @@ def test_daily_failure_alert_and_dead_mans_switch() -> None:
     assert fail_ping["if"] == "failure()"
     assert "/fail" in fail_ping["run"]
     assert by_name["Keep debugging files"]["if"] == "always()"
+
+
+def test_database_health_runs_between_publish_and_the_failure_alert() -> None:
+    # Freshness, storage and branch-cap checks are a publish postcondition: they read the
+    # rows Publish just wrote. `always()` keeps them running when Publish itself failed, and
+    # the install guard keeps them from running against missing dependencies.
+    daily = load("daily.yml")
+    names = [step["name"] for step in steps(daily)]
+    assert names.index("Publish to Neon") < names.index("Database health")
+    assert names.index("Database health") < names.index("Alert on failure")
+
+    health = next(step for step in steps(daily) if step["name"] == "Database health")
+    assert health["if"] == "${{ always() && steps.install.outcome == 'success' }}"
+    assert health["timeout-minutes"] == 3
+    assert health["run"] == (
+        "python scripts/db_health.py --max-age-hours 26 --max-branches 8 --max-storage-mb 700"
+    )
+    assert set(health["env"]) == {
+        "NEON_DATABASE_URL_PUBLISHER",
+        "NEON_API_KEY",
+        "NEON_PROJECT_ID",
+    }
+    assert all(str(value).startswith("${{ secrets.") for value in health["env"].values())
 
 
 def test_production_preflight_receives_the_database_url_it_checks() -> None:

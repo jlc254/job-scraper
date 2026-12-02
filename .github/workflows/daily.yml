@@ -17,6 +17,10 @@ name: daily-run
         description: "Optional comma-separated source ids, for example himalayas,jobicy"
         type: string
         default: ""
+      force:
+        description: "Override the publish row-count guard. Only after a deliberate clean-up: see docs/13."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -85,13 +89,15 @@ jobs:
       # Success ping comes BEFORE publish on purpose: a successful fetch is never hidden
       # by a publish failure (decision D26). If publish then fails, the failure steps
       # below still fire, because they come after it.
+      # A missing HEALTHCHECK_URL is a warning, not silence: with no dead-man's switch
+      # nothing can notice a workflow that stops being scheduled at all (docs/13).
       - name: Ping dead-man's switch
         if: success()
         env:
           HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
         run: |
           if [ -z "${HEALTHCHECK_URL:-}" ]; then
-            echo "No dead-man's switch configured."
+            echo "::warning::HEALTHCHECK_URL is not set: a run that never starts cannot be detected."
             exit 0
           fi
           curl --silent --show-error --fail --max-time 10 --retry 3 --config - <<EOF
@@ -113,7 +119,25 @@ jobs:
           GOOGLE_SHEET_ID_JULIET: ${{ secrets.GOOGLE_SHEET_ID_JULIET }}
           GOOGLE_SHEET_ID_JUMALAW98: ${{ secrets.GOOGLE_SHEET_ID_JUMALAW98 }}
           NEON_DATABASE_URL_PUBLISHER: ${{ secrets.NEON_DATABASE_URL_PUBLISHER }}
-        run: python main.py publish
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "${FORCE}" = "true" ]; then
+            python main.py publish --force
+          else
+            python main.py publish
+          fi
+
+      # Freshness, storage and branch-cap postcondition. Runs even when Publish failed, so a
+      # stale heartbeat is still reported; the install guard keeps it off missing packages.
+      # Placed before the failure alert so a health problem raises the alert too.
+      - name: Database health
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        timeout-minutes: 3
+        env:
+          NEON_DATABASE_URL_PUBLISHER: ${{ secrets.NEON_DATABASE_URL_PUBLISHER }}
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+        run: python scripts/db_health.py --max-age-hours 26 --max-branches 8 --max-storage-mb 700
 
       # Self-contained on purpose (no repo scripts, no Python packages), so it still works
       # when checkout or the install step is what failed. The token goes through curl's

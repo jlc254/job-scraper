@@ -269,21 +269,46 @@ def build_rows(
 
 
 def check_guard(
-    publishable: int, current: int, settings: PublishSettings, *, force: bool = False
+    publishable: int,
+    *,
+    expected: int,
+    live: int,
+    settings: PublishSettings,
+    force: bool = False,
+    last_published: datetime | None = None,
 ) -> None:
     """Refuse to replace a healthy copy with an empty or collapsed one.
 
-    Zero rows is refused even with `force`. A collapse below the ratio is refused unless `force`.
+    `expected` is how many of this profile's rows a healthy Sheet read could still produce
+    today: inside the age window or kept by status, and not past its application deadline. `live`
+    is every row Neon holds, including rows the window has already aged out. Comparing against
+    `live` alone turns any idle period into a false collapse: the window keeps ageing rows out
+    while nobody publishes.
+
+    Zero publishable rows is refused even with `force`, as long as Neon still holds enough rows
+    to be worth protecting. A collapse below the ratio is refused unless `force`.
     """
-    if current < settings.guard_min_existing:
+    if live < settings.guard_min_existing:
         return
     if publishable == 0:
         raise GuardError(
-            f"Refusing to publish 0 rows: Neon currently holds {current}. "
+            f"Refusing to publish 0 rows: Neon currently holds {live}. "
             "Check the Sheet read before retrying."
         )
-    if not force and publishable < current * settings.guard_min_ratio:
-        raise GuardError(
-            f"Publishable rows ({publishable}) are below {settings.guard_min_ratio:.0%} of the "
-            f"current {current}. Rerun with --force if this clean-up is deliberate."
+    if force or publishable >= expected * settings.guard_min_ratio:
+        return
+
+    detail = f"Neon holds {live}"
+    aged_out = live - expected
+    if aged_out > 0:
+        detail += (
+            f", {aged_out} no longer publishable today "
+            f"(outside the {settings.max_age_days}-day window, expired, or hidden by status)"
         )
+    if last_published is not None:
+        detail += f"; last publish {last_published.strftime('%Y-%m-%d %H:%M UTC')}"
+    raise GuardError(
+        f"Publishable rows ({publishable}) are below {settings.guard_min_ratio:.0%} of the "
+        f"{expected} still inside the {settings.max_age_days}-day window or kept by status "
+        f"({detail}). Rerun with --force if this clean-up is deliberate."
+    )
