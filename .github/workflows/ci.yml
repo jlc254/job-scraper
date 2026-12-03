@@ -107,6 +107,11 @@ jobs:
       - name: Apply migrations
         run: python scripts/migrate.py
 
+      # Runs before pytest: the integration tests drop and recreate tables, so the
+      # snapshot is compared against the database the migration chain just produced.
+      - name: Check schema drift
+        run: scripts/schema_dump.sh "$TEST_DATABASE_URL" | diff -u docs/database/schema.sql -
+
       - name: Database tests
         run: pytest -q tests/test_migrate.py tests/test_neon_integration.py
 
