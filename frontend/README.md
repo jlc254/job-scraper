@@ -4,12 +4,17 @@ Public, read-only Next.js dashboard for the Neon copy described in docs 13 and 1
 
 ## Run locally (against local PostgreSQL)
 
-Start the local database from the repository root and create the dashboard schema:
+Start the local database from the repository root and apply the migrations:
 
 ```bash
 docker compose up -d db
-docker compose exec -T db psql -U postgres -d jobs_dashboard < migrations/001_init.sql
+NEON_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/jobs_dashboard \
+  python scripts/migrate.py
 ```
+
+The Compose database is Postgres 18, matching Neon. A volume created by the old
+Postgres 17 image cannot be reused; recreate it once with `docker compose down -v`
+before starting the stack again.
 
 For `npm run dev` on the host, copy `.env.example` to `.env.local` and keep its
 `localhost:5433` URL. Then run `npm ci && cd frontend && npm run dev`. For the complete
