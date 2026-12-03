@@ -74,7 +74,7 @@ After the `run` step and the dead-man's-switch ping:
 
 ## 4. Order of work
 1. Neon project, `dev` branch, create roles `jobs_publisher` and `jobs_reader` in the console.
-2. `psql "$DATABASE_URL_OWNER" -f migrations/001_init.sql` then `002_roles.sql` on **dev** (direct, non-pooled string).
+2. `NEON_DATABASE_URL="$DATABASE_URL_OWNER" python scripts/migrate.py` on **dev** (direct, non-pooled string). The runner applies `001`–`004` in order and records their checksums.
 3. `pytest tests/test_publish.py`, then `python main.py publish --dry-run` against the real Sheet. Compare the counts with the Sheet by hand.
 4. Run the integration tests against a local Postgres: `TEST_DATABASE_URL=postgresql://... pytest tests/test_neon_integration.py`.
 5. `python main.py publish` against dev with the publisher URL, twice. Compare 3 jobs row by row.
