@@ -108,7 +108,7 @@ COMMIT;
 """
 
 
-def test_strip_transaction_control_drops_only_standalone_statements() -> None:
+def test_strip_transaction_control_removes_an_outer_wrapper() -> None:
     stripped = migrate.strip_transaction_control(DO_BLOCK)
     lines = [line.strip() for line in stripped.splitlines()]
 
@@ -119,33 +119,78 @@ def test_strip_transaction_control_drops_only_standalone_statements() -> None:
     assert "$$;" in lines
 
 
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("BEGIN;", "COMMIT;"),
+        ("BEGIN TRANSACTION;", "COMMIT TRANSACTION;"),
+        ("BEGIN WORK;", "COMMIT WORK;"),
+        ("START TRANSACTION;", "COMMIT;"),
+    ],
+)
+def test_strip_transaction_control_accepts_wrapper_variants(opening: str, closing: str) -> None:
+    sql = f"{opening}\nSELECT 1;\n{closing}\n"
+
+    assert migrate.strip_transaction_control(sql).strip() == "SELECT 1;"
+
+
 def test_strip_transaction_control_leaves_sql_without_control_statements() -> None:
     sql = "CREATE TABLE t (id int);\n"
 
     assert migrate.strip_transaction_control(sql).strip() == sql.strip()
 
 
-def test_strip_transaction_control_covers_transaction_and_work_variants() -> None:
+def test_strip_transaction_control_keeps_text_inside_strings_and_comments() -> None:
+    sql = "SELECT 'BEGIN;', $$COMMIT;$$; -- COMMIT;\n/* ROLLBACK; */\n"
+
+    assert migrate.strip_transaction_control(sql).strip() == sql.strip()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "BEGIN;",
+        "BEGIN TRANSACTION;",
+        "START TRANSACTION;",
+        "COMMIT;",
+        "COMMIT TRANSACTION;",
+        "COMMIT AND CHAIN;",
+        "COMMIT AND NO CHAIN;",
+        "END;",
+        "END WORK;",
+        "ROLLBACK;",
+        "ROLLBACK AND NO CHAIN;",
+        "ABORT;",
+        "COMMIT PREPARED 'tx';",
+        "ROLLBACK PREPARED 'tx';",
+        "PREPARE TRANSACTION 'tx';",
+    ],
+)
+def test_find_transaction_control_rejects_inner_statements(statement: str) -> None:
+    sql = f"SELECT 1;\n{statement}\nSELECT 2;\n"
+
+    leaked = migrate.find_transaction_control(migrate.strip_transaction_control(sql))
+
+    assert leaked is not None
+    assert leaked.startswith(statement.split()[0].rstrip(";"))
+
+
+def test_find_transaction_control_ignores_quoted_and_commented_text() -> None:
     sql = (
-        "BEGIN TRANSACTION;\n"
-        "START TRANSACTION;\n"
-        "COMMIT TRANSACTION; -- done\n"
-        "BEGIN WORK;\n"
-        "COMMIT WORK;\n"
-        "SELECT 1;\n"
+        "SELECT 'COMMIT;';\n"
+        "-- COMMIT;\n"
+        "/* ROLLBACK; */\n"
+        "DO $$ BEGIN NULL; END $$;\n"
+        "SELECT $$END;$$;\n"
     )
 
-    assert migrate.strip_transaction_control(sql).strip() == "SELECT 1;"
+    assert migrate.find_transaction_control(migrate.strip_transaction_control(sql)) is None
 
 
-def test_strip_transaction_control_keeps_end_and_indented_begin() -> None:
-    sql = "DO $$\nBEGIN\n  NULL;\nEND\n$$;\nEND;\n"
+def test_find_transaction_control_ignores_rollback_to_savepoint() -> None:
+    sql = "SAVEPOINT s;\nROLLBACK TO SAVEPOINT s;\nRELEASE SAVEPOINT s;\n"
 
-    stripped = migrate.strip_transaction_control(sql)
-
-    # `END;` closes a plpgsql block, so it must never be treated as transaction control.
-    assert stripped.splitlines()[-1] == "END;"
-    assert "BEGIN" in stripped.splitlines()
+    assert migrate.find_transaction_control(migrate.strip_transaction_control(sql)) is None
 
 
 # --- unit: main() configuration failures ---------------------------------------------
@@ -328,17 +373,21 @@ def test_invalid_utf8_in_a_migration_exits_2(runner: Path, capsys) -> None:
 
 @requires_db
 def test_migration_that_commits_itself_exits_4(runner: Path, capsys) -> None:
-    # Inline `COMMIT;` is not a standalone control line, so it reaches the server and ends
-    # the runner's transaction. The guard must refuse to record a half-applied version.
-    (runner / "005_leak.sql").write_text("SELECT 1; COMMIT;\n", encoding="utf-8")
+    # A COMMIT in the middle of the file would persist the CREATE TABLE and then end the
+    # runner's transaction, leaving a half-applied version with no checksum row.
+    (runner / "005_leak.sql").write_text(
+        "CREATE TABLE leak_probe (id int);\nCOMMIT;\nSELECT 1;\n", encoding="utf-8"
+    )
 
     assert migrate.main([]) == 4
     err = capsys.readouterr().err
     assert "005_leak" in err
-    assert "ended the runner's transaction" in err
+    assert "contains transaction control" in err
 
     with psycopg.connect(DSN) as conn:
         assert "005_leak" not in {version for version, _has in applied(conn)}
+        # The guard ran before execution, so the probe table was never created.
+        assert conn.execute("SELECT to_regclass('public.leak_probe')").fetchone()[0] is None
 
 
 @requires_db

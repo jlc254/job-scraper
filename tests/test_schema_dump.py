@@ -52,4 +52,7 @@ def test_pooler_in_the_password_does_not_trigger_the_refusal() -> None:
     # pooled guard classifies the host, not the whole DSN, and lets a direct host through.
     result = run("postgresql://user:se-pooler.cret@ep-direct.eu.neon.tech/db", path="/nonexistent")
 
+    # Exit 2 would mean the argument/configuration guard fired for the wrong reason; the
+    # script should instead fall through to the (missing) docker command.
+    assert result.returncode != 2
     assert "refusing pooled DSN" not in result.stderr

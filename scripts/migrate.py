@@ -24,7 +24,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
-from psycopg.pq import TransactionStatus
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 
@@ -32,20 +31,33 @@ MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 LOCK_KEY = 20_261_029
 
 # `003` and `004` wrap their statements in BEGIN;/COMMIT; because they were written to be
-# run by hand with psql. The runner owns the transaction, so those statements must go: the
-# file's COMMIT would otherwise end the runner's transaction before the checksum row is
-# written. Match whole lines only, so the `BEGIN` inside `DO $$ ... $$` (no semicolon) and
-# any statement that merely starts with the word are left untouched. Trailing `-- comments`
-# are tolerated because psql users often annotate these lines.
-_TX_LINE = re.compile(
-    r"^[ \t]*"
-    r"(?:"
-    r"BEGIN(?:[ \t]+(?:TRANSACTION|WORK))?"
-    r"|START[ \t]+TRANSACTION"
-    r"|COMMIT(?:[ \t]+(?:TRANSACTION|WORK))?"
-    r")"
-    r"[ \t]*;[ \t]*(?:--.*)?$",
-    re.IGNORECASE,
+# run by hand with psql. The runner owns the transaction, so a leading BEGIN and a trailing
+# COMMIT are stripped. Any *other* top-level transaction-control statement is refused
+# before it runs: a stray COMMIT would persist part of a migration without its checksum row,
+# and it cannot be undone after the fact.
+#
+# Scanning is lexer-aware so text inside single-quoted strings, dollar-quoted bodies (such
+# as `DO $$ ... $$`), double-quoted identifiers, and comments is never mistaken for SQL.
+_DOLLAR_TAG = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$")
+
+_WRAPPER_BEGIN = re.compile(
+    r"^(?:BEGIN(?:\s+(?:TRANSACTION|WORK))?|START\s+TRANSACTION)$", re.IGNORECASE
+)
+_WRAPPER_COMMIT = re.compile(r"^COMMIT(?:\s+(?:TRANSACTION|WORK))?$", re.IGNORECASE)
+
+# Statements that would end (or nest) the runner's transaction. `ROLLBACK TO SAVEPOINT`
+# does not end it and is deliberately not matched; `COMMIT PREPARED` / `PREPARE TRANSACTION`
+# are, because they finish the current transaction too.
+_TX_STATEMENT = re.compile(
+    r"^(?:"
+    r"BEGIN(?:\s+(?:TRANSACTION|WORK))?"
+    r"|START\s+TRANSACTION"
+    r"|(?:COMMIT|END|ROLLBACK|ABORT)(?:\s+(?:TRANSACTION|WORK))?"
+    r"(?:\s+AND\s+(?:NO\s+)?CHAIN)?"
+    r"|(?:COMMIT|ROLLBACK)\s+PREPARED\b.*"
+    r"|PREPARE\s+TRANSACTION\b.*"
+    r")$",
+    re.IGNORECASE | re.DOTALL,
 )
 
 BOOTSTRAP = """
@@ -78,7 +90,11 @@ class ChecksumMismatch(Exception):
 
 
 class TransactionControlLeaked(Exception):
-    """A migration file ended the runner's transaction before the checksum could be written."""
+    """A migration contains a top-level statement that would end the runner's transaction."""
+
+    def __init__(self, statement: str) -> None:
+        super().__init__(statement)
+        self.statement = statement
 
 
 def _checksum(path: Path) -> str:
@@ -125,9 +141,185 @@ def pending(
     return [migration for migration in migrations if migration.version not in applied]
 
 
+def _skip_single_quoted(sql: str, start: int) -> int:
+    """Return the offset just past the closing quote of the string starting at `start`."""
+    escape = _has_escape_prefix(sql, start)
+    index, size = start + 1, len(sql)
+    while index < size:
+        char = sql[index]
+        if escape and char == "\\":
+            index += 2
+            continue
+        if char == "'":
+            if index + 1 < size and sql[index + 1] == "'":
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return size
+
+
+def _has_escape_prefix(sql: str, quote: int) -> bool:
+    """True for `E'...'` / `U&'...'`, where backslash escapes a character inside the string."""
+    if quote == 0:
+        return False
+    prefix = sql[quote - 1]
+    if prefix in "eE":
+        before = sql[quote - 2] if quote >= 2 else ""
+        return not (before.isalnum() or before == "_" or before == "$")
+    return quote >= 2 and sql[quote - 2 : quote] in ("U&", "u&")
+
+
+def _skip_double_quoted(sql: str, start: int) -> int:
+    """Return the offset just past the closing quote of the identifier starting at `start`."""
+    index, size = start + 1, len(sql)
+    while index < size:
+        if sql[index] == '"':
+            if index + 1 < size and sql[index + 1] == '"':
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return size
+
+
+def _skip_line_comment(sql: str, start: int) -> int:
+    newline = sql.find("\n", start + 2)
+    return len(sql) if newline == -1 else newline + 1
+
+
+def _skip_block_comment(sql: str, start: int) -> int:
+    """Skip a (nested) block comment, as PostgreSQL allows."""
+    depth, index, size = 1, start + 2, len(sql)
+    while index < size and depth:
+        if sql.startswith("/*", index):
+            depth += 1
+            index += 2
+        elif sql.startswith("*/", index):
+            depth -= 1
+            index += 2
+        else:
+            index += 1
+    return index
+
+
+def _dollar_tag_end(sql: str, start: int) -> int | None:
+    # PostgreSQL folds `$tag$` into the preceding identifier when there is no whitespace,
+    # so only treat it as a dollar quote when it starts a token.
+    if start > 0 and (sql[start - 1].isalnum() or sql[start - 1] in "_$"):
+        return None
+    match = _DOLLAR_TAG.match(sql, start)
+    return match.end() if match else None
+
+
+def _skip_dollar_quoted(sql: str, start: int, tag_end: int) -> int:
+    tag = sql[start:tag_end]
+    close = sql.find(tag, tag_end)
+    return len(sql) if close == -1 else close + len(tag)
+
+
+def _strip_comments(sql: str) -> str:
+    """Remove comments while leaving quoted text (including dollar bodies) untouched."""
+    pieces: list[str] = []
+    index, size = 0, len(sql)
+    while index < size:
+        char = sql[index]
+        if char == "'":
+            end = _skip_single_quoted(sql, index)
+            pieces.append(sql[index:end])
+            index = end
+        elif char == '"':
+            end = _skip_double_quoted(sql, index)
+            pieces.append(sql[index:end])
+            index = end
+        elif char == "-" and sql.startswith("--", index):
+            index = _skip_line_comment(sql, index)
+            pieces.append(" ")
+        elif char == "/" and sql.startswith("/*", index):
+            index = _skip_block_comment(sql, index)
+            pieces.append(" ")
+        elif char == "$" and (tag_end := _dollar_tag_end(sql, index)) is not None:
+            end = _skip_dollar_quoted(sql, index, tag_end)
+            pieces.append(sql[index:end])
+            index = end
+        else:
+            pieces.append(char)
+            index += 1
+    return "".join(pieces)
+
+
+def _normalize(segment: str) -> str:
+    """Collapse a statement to its keywords for classification; empty for comments only."""
+    text = _strip_comments(segment).strip()
+    if text.endswith(";"):
+        text = text[:-1].rstrip()
+    return re.sub(r"\s+", " ", text)
+
+
+@dataclass(frozen=True)
+class _Statement:
+    start: int
+    end: int
+    normalized: str
+
+
+def _statements(sql: str) -> list[_Statement]:
+    """Split `sql` on top-level semicolons, ignoring quoted text and comments."""
+    statements: list[_Statement] = []
+    start, index, size = 0, 0, len(sql)
+    while index < size:
+        char = sql[index]
+        if char == "'":
+            index = _skip_single_quoted(sql, index)
+        elif char == '"':
+            index = _skip_double_quoted(sql, index)
+        elif char == "-" and sql.startswith("--", index):
+            index = _skip_line_comment(sql, index)
+        elif char == "/" and sql.startswith("/*", index):
+            index = _skip_block_comment(sql, index)
+        elif char == "$" and (tag_end := _dollar_tag_end(sql, index)) is not None:
+            index = _skip_dollar_quoted(sql, index, tag_end)
+        elif char == ";":
+            normalized = _normalize(sql[start : index + 1])
+            if normalized:
+                statements.append(_Statement(start, index + 1, normalized))
+            index += 1
+            start = index
+        else:
+            index += 1
+    normalized = _normalize(sql[start:size])
+    if normalized:
+        statements.append(_Statement(start, size, normalized))
+    return statements
+
+
 def strip_transaction_control(sql: str) -> str:
-    """Drop standalone transaction-control lines so the runner owns the transaction."""
-    return "\n".join(line for line in sql.splitlines() if not _TX_LINE.match(line))
+    """Drop a leading BEGIN and trailing COMMIT so the runner owns the transaction."""
+    statements = _statements(sql)
+    drop: set[int] = set()
+    if statements and _WRAPPER_BEGIN.match(statements[0].normalized):
+        drop.add(0)
+    if len(statements) > 1 and _WRAPPER_COMMIT.match(statements[-1].normalized):
+        drop.add(len(statements) - 1)
+    if not drop:
+        return sql
+
+    pieces: list[str] = []
+    cursor = 0
+    for position, statement in enumerate(statements):
+        if position in drop:
+            pieces.append(sql[cursor : statement.start])
+            cursor = statement.end
+    pieces.append(sql[cursor:])
+    return "".join(pieces)
+
+
+def find_transaction_control(sql: str) -> str | None:
+    """Return the first remaining top-level transaction-control statement, if any."""
+    for statement in _statements(sql):
+        if _TX_STATEMENT.match(statement.normalized):
+            return statement.normalized
+    return None
 
 
 def _dsn_host(dsn: str) -> str:
@@ -267,18 +459,19 @@ def _run(
     for migration in to_apply:
         try:
             sql = strip_transaction_control(migration.path.read_text(encoding="utf-8"))
+            leaked = find_transaction_control(sql)
+            if leaked is not None:
+                raise TransactionControlLeaked(leaked)
             with conn.transaction():
                 conn.execute(sql)
-                if conn.info.transaction_status != TransactionStatus.INTRANS:
-                    raise TransactionControlLeaked(migration.version)
                 conn.execute(UPSERT, (migration.version, migration.checksum))
         except (OSError, UnicodeError) as exc:
             print(f"could not read {migration.path.name}: {type(exc).__name__}", file=sys.stderr)
             return 2
-        except TransactionControlLeaked:
+        except TransactionControlLeaked as exc:
             print(
-                f"migration {migration.version} ended the runner's transaction;"
-                " remove BEGIN/COMMIT from the file",
+                f"migration {migration.version} contains transaction control"
+                f" ({exc.statement!r}); the runner owns the transaction",
                 file=sys.stderr,
             )
             return 4
