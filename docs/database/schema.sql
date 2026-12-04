@@ -1,3 +1,6 @@
+-- Name: jobs; Type: TABLE; Schema: public; Owner: -
+--
+
 CREATE TABLE public.jobs (
     job_id text NOT NULL,
     title text NOT NULL,
@@ -32,27 +35,99 @@ CREATE TABLE public.jobs (
     CONSTRAINT jobs_match_tier_check CHECK ((match_tier = ANY (ARRAY['top'::text, 'strong'::text, 'potential'::text, 'weak'::text, 'unscored'::text]))),
     CONSTRAINT jobs_profile_format CHECK ((profile ~ '^[a-z][a-z0-9_]{0,23}$'::text))
 );
+
+
+--
+-- Name: publish_meta; Type: TABLE; Schema: public; Owner: -
+--
+
 CREATE TABLE public.publish_meta (
     published_at timestamp with time zone NOT NULL,
     job_count integer NOT NULL,
     sheet_rows integer NOT NULL,
     profile text NOT NULL
 );
+
+
+--
+-- Name: schema_migrations; Type: TABLE; Schema: public; Owner: -
+--
+
 CREATE TABLE public.schema_migrations (
     version text NOT NULL,
     applied_at timestamp with time zone DEFAULT now() NOT NULL,
     checksum text
 );
+
+
+--
+-- Name: jobs jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
 ALTER TABLE ONLY public.jobs
     ADD CONSTRAINT jobs_pkey PRIMARY KEY (profile, job_id);
+
+
+--
+-- Name: publish_meta publish_meta_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
 ALTER TABLE ONLY public.publish_meta
     ADD CONSTRAINT publish_meta_pkey PRIMARY KEY (profile);
+
+
+--
+-- Name: schema_migrations schema_migrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
 ALTER TABLE ONLY public.schema_migrations
     ADD CONSTRAINT schema_migrations_pkey PRIMARY KEY (version);
+
+
+--
+-- Name: jobs_deadline_idx; Type: INDEX; Schema: public; Owner: -
+--
+
 CREATE INDEX jobs_deadline_idx ON public.jobs USING btree (application_deadline);
+
+
+--
+-- Name: jobs_profile_first_seen_idx; Type: INDEX; Schema: public; Owner: -
+--
+
 CREATE INDEX jobs_profile_first_seen_idx ON public.jobs USING btree (profile, first_seen DESC);
+
+
+--
+-- Name: jobs_profile_score_idx; Type: INDEX; Schema: public; Owner: -
+--
+
 CREATE INDEX jobs_profile_score_idx ON public.jobs USING btree (profile, match_score DESC NULLS LAST);
+
+
+--
+-- Name: jobs_profile_tier_score_idx; Type: INDEX; Schema: public; Owner: -
+--
+
 CREATE INDEX jobs_profile_tier_score_idx ON public.jobs USING btree (profile, match_tier, match_score DESC NULLS LAST);
+
+
+--
+-- Name: jobs_search_idx; Type: INDEX; Schema: public; Owner: -
+--
+
 CREATE INDEX jobs_search_idx ON public.jobs USING gin (search);
+
+
+--
+-- Name: jobs_skills_idx; Type: INDEX; Schema: public; Owner: -
+--
+
 CREATE INDEX jobs_skills_idx ON public.jobs USING gin (skills_matched);
+
+
+--
+-- Name: jobs_source_idx; Type: INDEX; Schema: public; Owner: -
+--
+
 CREATE INDEX jobs_source_idx ON public.jobs USING btree (source);

@@ -13,22 +13,46 @@
 # listening on the runner's own localhost.
 set -euo pipefail
 
-DSN="${1:?usage: schema_dump.sh <direct-dsn>}"
-case "$DSN" in
+if [ "$#" -lt 1 ] || [ -z "${1:-}" ]; then
+  echo "usage: schema_dump.sh <direct-dsn>" >&2
+  exit 2
+fi
+DSN="$1"
+
+# Classify the host only. A direct URL may legitimately contain `-pooler.` in its
+# password, database name, or query string, and must not be refused for that.
+authority="${DSN#*://}"
+authority="${authority%%/*}"
+hostport="${authority##*@}"
+hostport="${hostport%%\?*}"
+hostport="${hostport%%#*}"
+case "$hostport" in
+  \[*\]*) host="${hostport#[}"; host="${host%%]*}" ;;
+  *) host="${hostport%%:*}" ;;
+esac
+case "$host" in
   *-pooler.*) echo "refusing pooled DSN; use the direct (non-pooled) host" >&2; exit 2 ;;
 esac
 
 PGURL="$DSN" docker run --rm --network host -e PGURL postgres:18 \
   sh -c 'pg_dump "$PGURL" --schema-only --no-owner --no-privileges' \
 | awk '
-    # Header comment embeds the server version and dump timestamp.
-    /^--/ { next }
-    # Session settings embed the database name and role.
-    /^SET / { next }
-    /^SELECT pg_catalog\.set_config/ { next }
-    # PG 18 wraps the dump in a random per-run token (CVE-2025-1094 hardening).
-    /^\\restrict/ { next }
-    /^\\unrestrict/ { next }
-    /^$/ { next }
-    { print }
+    # Keep only the object definitions. The prologue (header comments, the \restrict
+    # token, and the session SETs) changes on every run; the trailer is the completion
+    # notice. Both live outside the first `-- Name:` marker. Inside the body every line
+    # is SQL, including lines that begin with `--` or `SET` because they belong to a
+    # literal or a function body, so they must not be filtered.
+    { line[NR] = $0 }
+    END {
+      start = 0
+      stop = NR
+      for (i = 1; i <= NR; i++) {
+        if (start == 0 && line[i] ~ /^-- Name: /) start = i
+        if (line[i] == "-- PostgreSQL database dump complete") { stop = i - 1; break }
+      }
+      if (start == 0) exit
+      # Drop the separator (a blank line plus `--`) that precedes the trailer.
+      while (stop > start && (line[stop] ~ /^[[:space:]]*$/ || line[stop] == "--")) stop--
+      for (i = start; i <= stop; i++) print line[i]
+    }
   '

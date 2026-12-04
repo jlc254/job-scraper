@@ -11,6 +11,8 @@ import hashlib
 import importlib.util
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -121,6 +123,29 @@ def test_strip_transaction_control_leaves_sql_without_control_statements() -> No
     sql = "CREATE TABLE t (id int);\n"
 
     assert migrate.strip_transaction_control(sql).strip() == sql.strip()
+
+
+def test_strip_transaction_control_covers_transaction_and_work_variants() -> None:
+    sql = (
+        "BEGIN TRANSACTION;\n"
+        "START TRANSACTION;\n"
+        "COMMIT TRANSACTION; -- done\n"
+        "BEGIN WORK;\n"
+        "COMMIT WORK;\n"
+        "SELECT 1;\n"
+    )
+
+    assert migrate.strip_transaction_control(sql).strip() == "SELECT 1;"
+
+
+def test_strip_transaction_control_keeps_end_and_indented_begin() -> None:
+    sql = "DO $$\nBEGIN\n  NULL;\nEND\n$$;\nEND;\n"
+
+    stripped = migrate.strip_transaction_control(sql)
+
+    # `END;` closes a plpgsql block, so it must never be treated as transaction control.
+    assert stripped.splitlines()[-1] == "END;"
+    assert "BEGIN" in stripped.splitlines()
 
 
 # --- unit: main() configuration failures ---------------------------------------------
@@ -272,3 +297,72 @@ def test_to_stops_before_later_migrations(runner: Path, capsys) -> None:
 
     assert migrate.main([]) == 0
     assert "applied 004_persona_rename" in capsys.readouterr().out
+
+
+@requires_db
+def test_accept_checksums_does_not_reach_past_to(runner: Path, capsys) -> None:
+    assert migrate.main([]) == 0
+    capsys.readouterr()
+
+    target = runner / "003_profile.sql"
+    target.write_text(target.read_text(encoding="utf-8") + "\n-- edited after apply\n", "utf-8")
+
+    # `--to 001_init` promised to stop early, so it must not accept an edit to 003.
+    assert migrate.main(["--to", "001_init", "--accept-checksums"]) == 0
+    assert "accepted new checksum for 003_profile" not in capsys.readouterr().out
+
+    # The mismatch is still recorded, so a plain run reports it.
+    assert migrate.main([]) == 3
+    assert "checksum mismatch for 003_profile" in capsys.readouterr().err
+
+
+@requires_db
+def test_invalid_utf8_in_a_migration_exits_2(runner: Path, capsys) -> None:
+    (runner / "005_bad.sql").write_bytes(b"\xff\xfe\x00")
+
+    assert migrate.main([]) == 2
+    err = capsys.readouterr().err
+    assert "005_bad.sql" in err
+    assert "UnicodeDecodeError" in err
+
+
+@requires_db
+def test_migration_that_commits_itself_exits_4(runner: Path, capsys) -> None:
+    # Inline `COMMIT;` is not a standalone control line, so it reaches the server and ends
+    # the runner's transaction. The guard must refuse to record a half-applied version.
+    (runner / "005_leak.sql").write_text("SELECT 1; COMMIT;\n", encoding="utf-8")
+
+    assert migrate.main([]) == 4
+    err = capsys.readouterr().err
+    assert "005_leak" in err
+    assert "ended the runner's transaction" in err
+
+    with psycopg.connect(DSN) as conn:
+        assert "005_leak" not in {version for version, _has in applied(conn)}
+
+
+@requires_db
+def test_runner_waits_for_the_advisory_lock_then_releases_it(runner: Path, capsys) -> None:
+    lock = (migrate.LOCK_KEY,)
+    outcomes: list[int] = []
+
+    with psycopg.connect(DSN, autocommit=True) as holder:
+        holder.execute("SELECT pg_advisory_lock(%s)", lock)
+        thread = threading.Thread(target=lambda: outcomes.append(migrate.main([])))
+        thread.start()
+        try:
+            time.sleep(0.3)
+            # A second runner must block instead of racing through the same migrations.
+            assert thread.is_alive()
+            assert outcomes == []
+        finally:
+            holder.execute("SELECT pg_advisory_unlock(%s)", lock)
+
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert outcomes == [0]
+
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        acquired = conn.execute("SELECT pg_try_advisory_lock(%s)", lock).fetchone()[0]
+        assert acquired is True
+        conn.execute("SELECT pg_advisory_unlock(%s)", lock)

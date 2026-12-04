@@ -24,26 +24,40 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
+from psycopg.pq import TransactionStatus
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 
+# Arbitrary application-wide key so two runners cannot apply the same migration at once.
+LOCK_KEY = 20_261_029
+
 # `003` and `004` wrap their statements in BEGIN;/COMMIT; because they were written to be
-# run by hand with psql. The runner owns the transaction, so those two statements must go:
-# the file's COMMIT would otherwise end the runner's transaction before the checksum row is
+# run by hand with psql. The runner owns the transaction, so those statements must go: the
+# file's COMMIT would otherwise end the runner's transaction before the checksum row is
 # written. Match whole lines only, so the `BEGIN` inside `DO $$ ... $$` (no semicolon) and
-# any statement that merely starts with the word are left untouched.
-_TX_LINE = re.compile(r"^[ \t]*(?:BEGIN|COMMIT)[ \t]*;[ \t]*$", re.IGNORECASE)
+# any statement that merely starts with the word are left untouched. Trailing `-- comments`
+# are tolerated because psql users often annotate these lines.
+_TX_LINE = re.compile(
+    r"^[ \t]*"
+    r"(?:"
+    r"BEGIN(?:[ \t]+(?:TRANSACTION|WORK))?"
+    r"|START[ \t]+TRANSACTION"
+    r"|COMMIT(?:[ \t]+(?:TRANSACTION|WORK))?"
+    r")"
+    r"[ \t]*;[ \t]*(?:--.*)?$",
+    re.IGNORECASE,
+)
 
 BOOTSTRAP = """
-CREATE TABLE IF NOT EXISTS schema_migrations (
+CREATE TABLE IF NOT EXISTS public.schema_migrations (
   version     text PRIMARY KEY,
   applied_at  timestamptz NOT NULL DEFAULT now()
 );
-ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text;
+ALTER TABLE public.schema_migrations ADD COLUMN IF NOT EXISTS checksum text;
 """
 
 UPSERT = """
-INSERT INTO schema_migrations (version, checksum) VALUES (%s, %s)
+INSERT INTO public.schema_migrations (version, checksum) VALUES (%s, %s)
 ON CONFLICT (version) DO UPDATE SET checksum = EXCLUDED.checksum
 """
 
@@ -61,6 +75,10 @@ class ChecksumMismatch(Exception):
     def __init__(self, mismatches: Sequence[tuple[str, str | None, str]]) -> None:
         super().__init__(f"{len(mismatches)} recorded checksum(s) do not match the files")
         self.mismatches = list(mismatches)
+
+
+class TransactionControlLeaked(Exception):
+    """A migration file ended the runner's transaction before the checksum could be written."""
 
 
 def _checksum(path: Path) -> str:
@@ -108,7 +126,7 @@ def pending(
 
 
 def strip_transaction_control(sql: str) -> str:
-    """Drop standalone `BEGIN;`/`COMMIT;` lines so the runner owns the transaction."""
+    """Drop standalone transaction-control lines so the runner owns the transaction."""
     return "\n".join(line for line in sql.splitlines() if not _TX_LINE.match(line))
 
 
@@ -136,7 +154,7 @@ def _applied(conn: psycopg.Connection) -> dict[str, str | None]:
     ).fetchone()
     checksum_expr = "checksum" if column is not None else "NULL"
     rows = conn.execute(
-        f"SELECT version, {checksum_expr} FROM schema_migrations"  # noqa: S608 - fixed literal
+        f"SELECT version, {checksum_expr} FROM public.schema_migrations"  # noqa: S608 - fixed literal
     ).fetchall()
     return {
         str(version): (None if checksum is None else str(checksum)) for version, checksum in rows
@@ -150,7 +168,7 @@ def _backfill(
     for migration in migrations:
         if migration.version in applied and applied[migration.version] is None:
             conn.execute(
-                "UPDATE schema_migrations SET checksum = %s WHERE version = %s",
+                "UPDATE public.schema_migrations SET checksum = %s WHERE version = %s",
                 (migration.checksum, migration.version),
             )
             applied[migration.version] = migration.checksum
@@ -164,11 +182,112 @@ def _accept(
 ) -> None:
     for version, _recorded, actual in _mismatches(applied, migrations):
         conn.execute(
-            "UPDATE schema_migrations SET checksum = %s WHERE version = %s",
+            "UPDATE public.schema_migrations SET checksum = %s WHERE version = %s",
             (actual, version),
         )
         applied[version] = actual
         print(f"accepted new checksum for {version}")
+
+
+def _run(
+    conn: psycopg.Connection,
+    args: argparse.Namespace,
+    migrations: Sequence[Migration],
+) -> int:
+    try:
+        if not args.dry_run:
+            with conn.transaction():
+                conn.execute(BOOTSTRAP)
+        applied = _applied(conn)
+    except psycopg.Error as exc:
+        print(f"could not read schema_migrations: {type(exc).__name__}", file=sys.stderr)
+        return 4
+
+    known = {migration.version for migration in migrations}
+    for version in sorted(set(applied) - known):
+        print(
+            f"warning: {version} is recorded in schema_migrations but has no file",
+            file=sys.stderr,
+        )
+
+    if not args.dry_run:
+        try:
+            with conn.transaction():
+                _backfill(conn, applied, migrations)
+        except psycopg.Error as exc:
+            print(f"could not backfill checksums: {type(exc).__name__}", file=sys.stderr)
+            return 4
+
+    # `pending()` still sees every file, so drift outside the `--to` cutoff is reported
+    # instead of silently passing a partial run.
+    try:
+        to_apply = pending(applied, migrations, accept_checksums=args.accept_checksums)
+    except ChecksumMismatch as exc:
+        for version, recorded, actual in exc.mismatches:
+            print(
+                f"checksum mismatch for {version}: recorded {recorded}, file {actual}",
+                file=sys.stderr,
+            )
+        print(
+            "verify the edit is intentional, then re-run with --accept-checksums",
+            file=sys.stderr,
+        )
+        return 3
+
+    # `--to` limits what is applied and what `--accept-checksums` may rewrite; a mismatch
+    # after the cutoff must not be accepted by a run that promised to stop earlier.
+    scope: Sequence[Migration] = migrations
+    if args.to is not None:
+        last = next(
+            index for index, migration in enumerate(migrations) if migration.version == args.to
+        )
+        scope = migrations[: last + 1]
+        allowed = {migration.version for migration in scope}
+        to_apply = [migration for migration in to_apply if migration.version in allowed]
+
+    if args.accept_checksums and not args.dry_run:
+        try:
+            with conn.transaction():
+                _accept(conn, applied, scope)
+        except psycopg.Error as exc:
+            print(f"could not accept checksums: {type(exc).__name__}", file=sys.stderr)
+            return 4
+
+    if args.dry_run:
+        for migration in to_apply:
+            print(f"would apply {migration.version}")
+        if not to_apply:
+            print("nothing to apply")
+        return 0
+
+    if not to_apply:
+        print("nothing to apply")
+        return 0
+
+    for migration in to_apply:
+        try:
+            sql = strip_transaction_control(migration.path.read_text(encoding="utf-8"))
+            with conn.transaction():
+                conn.execute(sql)
+                if conn.info.transaction_status != TransactionStatus.INTRANS:
+                    raise TransactionControlLeaked(migration.version)
+                conn.execute(UPSERT, (migration.version, migration.checksum))
+        except (OSError, UnicodeError) as exc:
+            print(f"could not read {migration.path.name}: {type(exc).__name__}", file=sys.stderr)
+            return 2
+        except TransactionControlLeaked:
+            print(
+                f"migration {migration.version} ended the runner's transaction;"
+                " remove BEGIN/COMMIT from the file",
+                file=sys.stderr,
+            )
+            return 4
+        except psycopg.Error as exc:
+            print(f"migration {migration.version} failed: {exc}", file=sys.stderr)
+            return 4
+        print(f"applied {migration.version}")
+
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -215,75 +334,23 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     with conn:
+        # The connection is autocommit, so a transaction-scoped lock would be released
+        # between files. A session lock covers the whole read-decide-apply sequence; two
+        # runners can no longer both see the same migration as pending.
         try:
-            if not args.dry_run:
-                with conn.transaction():
-                    conn.execute(BOOTSTRAP)
-            applied = _applied(conn)
+            conn.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
         except psycopg.Error as exc:
-            print(f"could not read schema_migrations: {type(exc).__name__}", file=sys.stderr)
+            print(f"could not acquire migration lock: {type(exc).__name__}", file=sys.stderr)
             return 4
 
-        known = {migration.version for migration in migrations}
-        for version in sorted(set(applied) - known):
-            print(
-                f"warning: {version} is recorded in schema_migrations but has no file",
-                file=sys.stderr,
-            )
-
-        if not args.dry_run:
-            _backfill(conn, applied, migrations)
-
         try:
-            to_apply = pending(applied, migrations, accept_checksums=args.accept_checksums)
-        except ChecksumMismatch as exc:
-            for version, recorded, actual in exc.mismatches:
-                print(
-                    f"checksum mismatch for {version}: recorded {recorded}, file {actual}",
-                    file=sys.stderr,
-                )
-            print(
-                "verify the edit is intentional, then re-run with --accept-checksums",
-                file=sys.stderr,
-            )
-            return 3
-
-        if args.accept_checksums and not args.dry_run:
-            _accept(conn, applied, migrations)
-
-        if args.to is not None:
-            last = next(
-                index for index, migration in enumerate(migrations) if migration.version == args.to
-            )
-            allowed = {migration.version for migration in migrations[: last + 1]}
-            to_apply = [migration for migration in to_apply if migration.version in allowed]
-
-        if args.dry_run:
-            for migration in to_apply:
-                print(f"would apply {migration.version}")
-            if not to_apply:
-                print("nothing to apply")
-            return 0
-
-        if not to_apply:
-            print("nothing to apply")
-            return 0
-
-        for migration in to_apply:
+            return _run(conn, args, migrations)
+        finally:
             try:
-                sql = strip_transaction_control(migration.path.read_text(encoding="utf-8"))
-                with conn.transaction():
-                    conn.execute(sql)
-                    conn.execute(UPSERT, (migration.version, migration.checksum))
-            except OSError as exc:
-                print(
-                    f"could not read {migration.path.name}: {type(exc).__name__}", file=sys.stderr
-                )
-                return 2
-            except psycopg.Error as exc:
-                print(f"migration {migration.version} failed: {exc}", file=sys.stderr)
-                return 4
-            print(f"applied {migration.version}")
+                conn.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+            except psycopg.Error:
+                # The connection is closing; the server releases session locks with it.
+                pass
 
     return 0
 
