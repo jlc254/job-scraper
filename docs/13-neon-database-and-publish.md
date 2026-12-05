@@ -155,10 +155,11 @@ INSERT INTO schema_migrations (version) VALUES ('002_roles') ON CONFLICT DO NOTH
 Neither role can create or drop tables. Migrations are run by you, as the project owner role, from your own shell.
  
 ### Migration procedure
-1. Run each file in order against the **dev** branch first, then production, with `psql "$DATABASE_URL_OWNER" -f migrations/00N_name.sql` using the direct (non-pooled) connection string.
-2. Files are idempotent (`IF NOT EXISTS`, `ON CONFLICT DO NOTHING`), so a rerun is harmless.
-3. Never edit an applied migration. Add a new numbered file.
-4. Rollback for a copy-only database is simple: drop the tables and rerun publish. No data is lost because the Sheet is the source.
+1. Run `python scripts/migrate.py --dry-run` first, then `python scripts/migrate.py`, with `NEON_DATABASE_URL` set to the **owner** role's direct (non-pooled) connection string. The runner applies every pending file in order, each in its own transaction together with its `schema_migrations` row.
+2. The runner records the SHA-256 of each applied file. A mismatch is an error: restore the file, or pass `--accept-checksums` if the change was intentional and already reviewed. Never edit an applied migration; add a new numbered file.
+3. Use `--to 00N_name` to stop after a specific version. Applied versions are backfilled automatically the first time an existing database is run.
+4. Apply to the **dev** branch first, then production. Rollback for a copy-only database is simple: drop the application tables **and `schema_migrations`** (or reset the database), rerun the migrations, and rerun publish. If `schema_migrations` stays, the runner treats the recorded versions as applied and reports "nothing to apply". No data is lost because the Sheet is the source.
+5. `docs/database/schema.sql` is the committed schema baseline. CI regenerates it with `scripts/schema_dump.sh` after migrating from zero and fails on any diff; regenerate it only when a migration intentionally changes the schema.
 ## The `publish` command
  
 ### Where the code goes

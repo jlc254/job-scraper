@@ -61,6 +61,60 @@ jobs:
       - name: Tests
         run: pytest -q
 
+  db:
+    # Wave 3: prove the migration chain applies from zero on the Postgres major version
+    # Neon runs, then run the integration tests against that same database. This is the
+    # only job that needs a service container, so it stays off the pytest path used by
+    # `tests` (the DB tests skip when TEST_DATABASE_URL is absent).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: jobs_dashboard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d jobs_dashboard"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # Throwaway container credentials; the tests drop and recreate tables.
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/jobs_dashboard
+      NEON_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/jobs_dashboard
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python Environment
+        uses: ./.github/actions/setup-python-env
+
+      # 002_roles.sql raises unless both roles already exist
+      # (migrations/002_roles.sql:8-13). Neon issues the real roles; in CI they are
+      # created here so the chain can run unmodified.
+      - name: Create application roles
+        run: |
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE jobs_publisher LOGIN;" \
+            -c "CREATE ROLE jobs_reader LOGIN;"
+
+      - name: Apply migrations
+        run: python scripts/migrate.py
+
+      # Runs before pytest: the integration tests drop and recreate tables, so the
+      # snapshot is compared against the database the migration chain just produced.
+      - name: Check schema drift
+        run: scripts/schema_dump.sh "$TEST_DATABASE_URL" | diff -u docs/database/schema.sql -
+
+      - name: Database tests
+        run: pytest -q tests/test_migrate.py tests/test_neon_integration.py
+
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
