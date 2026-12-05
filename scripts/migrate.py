@@ -38,7 +38,11 @@ LOCK_KEY = 20_261_029
 #
 # Scanning is lexer-aware so text inside single-quoted strings, dollar-quoted bodies (such
 # as `DO $$ ... $$`), double-quoted identifiers, and comments is never mistaken for SQL.
-_DOLLAR_TAG = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)?\$")
+#
+# A dollar-quote tag follows PostgreSQL's unquoted-identifier rules except that it cannot
+# contain `$`: it starts with a letter (Unicode letters included) or `_`. `[^\W\d]` is the
+# Unicode-aware "word character that is not a digit" equivalent of that start class.
+_DOLLAR_TAG = re.compile(r"\$([^\W\d]\w*)?\$")
 
 _WRAPPER_BEGIN = re.compile(
     r"^(?:BEGIN(?:\s+(?:TRANSACTION|WORK))?|START\s+TRANSACTION)$", re.IGNORECASE

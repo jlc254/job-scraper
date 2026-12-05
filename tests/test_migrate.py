@@ -187,6 +187,24 @@ def test_find_transaction_control_ignores_quoted_and_commented_text() -> None:
     assert migrate.find_transaction_control(migrate.strip_transaction_control(sql)) is None
 
 
+@pytest.mark.parametrize("tag", ["$é$", "$café$", "$日本$", "$_x$", "$$"])
+def test_find_transaction_control_ignores_dollar_bodies_with_unicode_tags(tag: str) -> None:
+    # PostgreSQL allows Unicode letters in dollar-quote tags, so the body must be skipped
+    # whole even when it contains text that looks like transaction control.
+    sql = f"SELECT {tag}SELECT 1;\nCOMMIT;\n{tag};\n"
+
+    assert migrate.find_transaction_control(migrate.strip_transaction_control(sql)) is None
+    stripped = migrate.strip_transaction_control(sql)
+    assert f"COMMIT;\n{tag}" in stripped
+
+
+def test_dollar_quote_tag_must_start_a_token() -> None:
+    # `$` continues a preceding identifier, so `foo$é$` is not the start of a dollar quote.
+    sql = "SELECT foo$é$;\nCOMMIT;\n"
+
+    assert migrate.find_transaction_control(sql) == "COMMIT"
+
+
 def test_find_transaction_control_ignores_rollback_to_savepoint() -> None:
     sql = "SAVEPOINT s;\nROLLBACK TO SAVEPOINT s;\nRELEASE SAVEPOINT s;\n"
 
