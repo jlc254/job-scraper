@@ -211,6 +211,116 @@ def test_find_transaction_control_ignores_rollback_to_savepoint() -> None:
     assert migrate.find_transaction_control(migrate.strip_transaction_control(sql)) is None
 
 
+def test_strip_transaction_control_handles_comments_around_the_wrapper() -> None:
+    sql = "-- leading\nBEGIN;\nSELECT 1;\nCOMMIT; -- trailing\n"
+
+    stripped = migrate.strip_transaction_control(sql)
+
+    assert "BEGIN" not in stripped
+    assert "COMMIT" not in stripped
+    assert "SELECT 1;" in stripped
+
+
+# --- unit: parser-level regression cases (PR #44 review) -----------------------------
+
+
+def test_find_transaction_control_ignores_dollar_bodies_with_emoji_tags() -> None:
+    sql = "SELECT $🦊$COMMIT;$🦊$;\nCOMMIT;\n"
+
+    assert migrate.find_transaction_control(sql) == "COMMIT"
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "BEGIN READ ONLY;",
+        "BEGIN ISOLATION LEVEL SERIALIZABLE;",
+        "START TRANSACTION READ ONLY;",
+        "START TRANSACTION ISOLATION LEVEL SERIALIZABLE;",
+    ],
+)
+def test_transaction_modes_are_not_stripped_as_a_wrapper(opening: str) -> None:
+    sql = f"{opening}\nSELECT 1;\nCOMMIT;\n"
+
+    stripped = migrate.strip_transaction_control(sql)
+
+    assert opening.rstrip(";") in stripped
+    assert migrate.find_transaction_control(stripped) is not None
+
+
+def test_commit_and_chain_is_not_stripped_as_a_wrapper() -> None:
+    sql = "BEGIN;\nSELECT 1;\nCOMMIT AND CHAIN;\n"
+
+    stripped = migrate.strip_transaction_control(sql)
+
+    assert "COMMIT AND CHAIN" in stripped
+    assert migrate.find_transaction_control(stripped) is not None
+
+
+def test_escape_mode_carries_across_continued_string_literals() -> None:
+    # `'b\''` continues `E'a'`, so the backslash still escapes the quote. The real COMMIT
+    # must be the only transaction statement the parser sees.
+    sql = "SELECT E'a'\n'b\\'';\nCOMMIT;\n"
+
+    assert migrate.find_transaction_control(sql) == "COMMIT"
+
+
+def test_combining_accent_keeps_a_dollar_tag_inside_an_identifier() -> None:
+    # `x́$tag$` is one identifier; `$tag$` does not open a dollar-quoted string.
+    sql = "SELECT x\u0301$tag$;\nCOMMIT;\n"
+
+    assert migrate.find_transaction_control(sql) == "COMMIT"
+
+
+def test_begin_atomic_body_is_one_statement() -> None:
+    sql = "CREATE FUNCTION f() RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT 1; END;\n"
+
+    assert migrate.find_transaction_control(sql) is None
+    assert migrate.strip_transaction_control(sql).strip() == sql.strip()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # In U& strings a backslash introduces a Unicode escape, so `\'` is invalid SQL.
+        "SELECT U&'x\\'';\n",
+        # NBSP is not SQL whitespace, so this is a syntax error rather than `BEGIN;`.
+        "BEGIN\u00a0;\nSELECT 1;\n",
+    ],
+)
+def test_invalid_sql_is_rejected_instead_of_misparsed(sql: str) -> None:
+    with pytest.raises(migrate.MigrationSyntaxError):
+        migrate.strip_transaction_control(sql)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SET standard_conforming_strings = off;",
+        "SET LOCAL standard_conforming_strings = off;",
+        "SET SESSION standard_conforming_strings = off;",
+        "RESET standard_conforming_strings;",
+        "RESET ALL;",
+        "DISCARD ALL;",
+    ],
+)
+def test_find_string_setting_change_rejects_parsing_changes(statement: str) -> None:
+    assert migrate.find_string_setting_change(statement) is not None
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SET statement_timeout = 0;",
+        "SET search_path = public;",
+        "DISCARD PLANS;",
+        "SELECT 'SET standard_conforming_strings = off;';",
+    ],
+)
+def test_find_string_setting_change_allows_unrelated_statements(sql: str) -> None:
+    assert migrate.find_string_setting_change(sql) is None
+
+
 # --- unit: main() configuration failures ---------------------------------------------
 
 
@@ -406,6 +516,32 @@ def test_migration_that_commits_itself_exits_4(runner: Path, capsys) -> None:
         assert "005_leak" not in {version for version, _has in applied(conn)}
         # The guard ran before execution, so the probe table was never created.
         assert conn.execute("SELECT to_regclass('public.leak_probe')").fetchone()[0] is None
+
+
+@requires_db
+def test_migration_that_disables_string_setting_at_runtime_exits_4(runner: Path, capsys) -> None:
+    # `set_config` is not a SET statement, so only the re-check after execution can catch
+    # it. The migration must roll back, including the setting change and its own row.
+    for path in runner.glob("*.sql"):
+        path.unlink()
+    (runner / "005_setcfg.sql").write_text(
+        "SELECT set_config('standard_conforming_strings', 'off', false);\n"
+        "CREATE TABLE setcfg_probe (id int);\n",
+        encoding="utf-8",
+    )
+
+    assert migrate.main([]) == 4
+    err = capsys.readouterr().err
+    assert "005_setcfg" in err
+    assert "standard_conforming_strings" in err
+
+    with psycopg.connect(DSN) as conn:
+        assert "005_setcfg" not in {version for version, _has in applied(conn)}
+        assert conn.execute("SELECT to_regclass('public.setcfg_probe')").fetchone()[0] is None
+        assert (
+            conn.execute("SELECT current_setting('standard_conforming_strings')").fetchone()[0]
+            == "on"
+        )
 
 
 @requires_db
