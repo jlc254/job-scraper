@@ -19,10 +19,17 @@ class FakeAPIError(Exception):
         message: str = "transient failure",
         status: str = "",
         retry_after: str | None = None,
+        reason: str = "",
     ) -> None:
         super().__init__(message)
         self.code = code
-        self.error = {"code": code, "message": message, "status": status or f"S{code}"}
+        self.error: dict[str, object] = {
+            "code": code,
+            "message": message,
+            "status": status or f"S{code}",
+        }
+        if reason:
+            self.error["errors"] = [{"reason": reason, "message": message}]
         self.response = types.SimpleNamespace(
             status_code=code,
             headers={"retry-after": retry_after} if retry_after is not None else {},

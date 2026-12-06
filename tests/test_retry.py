@@ -19,11 +19,17 @@ from jobscraper.utils.retry import (
 )
 from tests.helpers import FakeAPIError
 
+PINNED_RETRYABLE = {429, 500, 502, 503, 504}
+
+
+def test_retryable_status_set_is_pinned():
+    assert RETRYABLE_STATUS == PINNED_RETRYABLE
+
 
 def test_only_transient_statuses_are_retryable():
-    for status in RETRYABLE_STATUS:
+    for status in PINNED_RETRYABLE:
         assert is_retryable(FakeAPIError(status))
-    for status in (400, 401, 403, 404):
+    for status in (400, 401, 403, 404, 501):
         assert not is_retryable(FakeAPIError(status))
 
 
@@ -31,6 +37,13 @@ def test_transport_errors_are_retryable_but_programming_errors_are_not():
     assert is_retryable(ConnectionResetError("reset"))
     assert is_retryable(TimeoutError("slow"))
     assert not is_retryable(ValueError("nope"))
+
+
+def test_google_auth_transport_errors_are_retryable():
+    from google.auth.exceptions import TransportError
+
+    assert is_retryable(TransportError("connection dropped"))
+    assert not is_retryable(TransportError("connection dropped"), retry_transport=False)
 
 
 def test_success_returns_without_sleeping():
@@ -163,6 +176,23 @@ def test_description_names_status_reason_and_message():
     assert "429" in text
     assert "RESOURCE_EXHAUSTED" in text
     assert "Quota exceeded" in text
+
+
+def test_description_includes_the_nested_google_reason():
+    exc = FakeAPIError(
+        429, "Quota exceeded", status="RESOURCE_EXHAUSTED", reason="rateLimitExceeded"
+    )
+    text = describe_sheets_error(exc)
+    assert "RESOURCE_EXHAUSTED" in text and "rateLimitExceeded" in text
+
+
+def test_retry_warning_names_the_cause(caplog: pytest.LogCaptureFixture):
+    def op() -> None:
+        raise FakeAPIError(503, "backend unavailable")
+
+    with caplog.at_level("WARNING"), pytest.raises(FakeAPIError):
+        call_with_retry("read", op, attempts=2, sleep=lambda _: None)
+    assert "HTTP 503" in caplog.text and "backend unavailable" in caplog.text
 
 
 def test_description_is_short_and_redacts_credential_material():

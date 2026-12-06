@@ -41,6 +41,18 @@ def http_status(exc: BaseException) -> int | None:
     return status if isinstance(status, int) else None
 
 
+def _is_transport_error(exc: BaseException) -> bool:
+    """A dropped connection, regardless of which layer wrapped it."""
+    # requests wraps connection and timeout failures in IOError (OSError) subclasses.
+    if isinstance(exc, OSError):
+        return True
+    try:
+        from google.auth.exceptions import TransportError
+    except ImportError:  # pragma: no cover - google-auth is a Sheets dependency
+        return False
+    return isinstance(exc, TransportError)
+
+
 def is_retryable(
     exc: BaseException,
     *,
@@ -55,8 +67,7 @@ def is_retryable(
     status = http_status(exc)
     if status is not None:
         return status in retry_statuses
-    # requests wraps connection and timeout failures in IOError (OSError) subclasses.
-    return retry_transport and isinstance(exc, OSError)
+    return retry_transport and _is_transport_error(exc)
 
 
 def _retry_after(exc: BaseException) -> float | None:
@@ -109,8 +120,9 @@ def call_with_retry[T](
             if slept + delay > MAX_TOTAL_SLEEP_S:
                 raise
             log.warning(
-                "retrying %s after a transient failure",
+                "retrying %s after a transient failure: %s",
                 operation,
+                describe_sheets_error(exc),
                 extra={"ctx": {"attempt": attempt, "delay_s": round(delay, 2)}},
             )
             do_sleep(delay)
@@ -125,21 +137,31 @@ def _clip(text: str, limit: int) -> str:
     return text
 
 
+def _error_reasons(error: object) -> list[str]:
+    """The status and nested ``error.errors[].reason`` values Google returns."""
+    if not isinstance(error, Mapping):
+        return []
+    found: list[str] = []
+    status = error.get("status")
+    if isinstance(status, str) and status:
+        found.append(status)
+    entries = error.get("errors")
+    if isinstance(entries, list):
+        for entry in entries:
+            reason = entry.get("reason") if isinstance(entry, Mapping) else None
+            if isinstance(reason, str) and reason and reason not in found:
+                found.append(reason)
+    return found
+
+
 def describe_sheets_error(exc: BaseException) -> str:
     """One short, redacted line naming the status, reason and message of a Sheets error."""
     status = http_status(exc)
-    reason = ""
-    error = getattr(exc, "error", None)
-    if isinstance(error, Mapping):
-        candidate = error.get("status")
-        if isinstance(candidate, str):
-            reason = candidate
+    parts = [f"HTTP {status}"] if status is not None else []
+    parts.extend(_error_reasons(getattr(exc, "error", None)))
     tag = type(exc).__name__
-    details = " ".join(
-        part for part in (f"HTTP {status}" if status is not None else "", reason) if part
-    )
-    if details:
-        tag = f"{tag} ({details})"
+    if parts:
+        tag = f"{tag} ({_clip(' '.join(parts), 120)})"
     head = f"{tag}: "
     body = _clip(str(exc), MAX_DESCRIPTION_CHARS - len(head))
     return head + body if body else tag

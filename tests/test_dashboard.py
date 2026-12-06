@@ -16,7 +16,7 @@ from jobscraper.models import MatchTier
 from jobscraper.models.dashboard import DashboardTable, csv_value, sheet_serial, sheet_value
 from jobscraper.storage.google_sheets import GoogleSheetsStorage
 from jobscraper.storage.sqlite import SQLiteStorage
-from tests.helpers import make_job
+from tests.helpers import FakeAPIError, make_job
 from tests.test_storage import FakeBook, FakeWorksheet
 
 NOW = datetime(2026, 10, 1, 3, 0, tzinfo=UTC)  # 06:00 in Nairobi
@@ -373,6 +373,26 @@ def test_sheet_tabs_are_created_with_typed_cells_and_date_formats() -> None:
         == "DATE_TIME"
     )
     assert {ws.id for ws in book.worksheets()} == set(range(1, 7))
+
+
+class FormatFailsOnceBook(FakeBook):
+    """Fails the Dash_Jobs format call once, after its header row was written."""
+
+    def add_worksheet(self, title: str, rows: int, cols: int) -> FakeWorksheet:
+        ws = super().add_worksheet(title, rows, cols)
+        if title == "Dash_Jobs":
+            ws.spreadsheet.errors.append(FakeAPIError(500))
+        return ws
+
+
+def test_a_retried_rewrite_still_formats_a_tab_created_in_the_failed_attempt() -> None:
+    book = FormatFailsOnceBook()
+    storage = GoogleSheetsStorage(FakeWorksheet(title="Jobs"), book=book)
+    storage.write_dashboard(list(build([job_row()]).values()))
+    jobs = tab(book, "Dash_Jobs")
+    assert (
+        jobs.spreadsheet.other_requests
+    )  # the replay did not mistake a written header for a format
 
 
 def test_a_refresh_replaces_everything_and_does_not_reformat_an_unchanged_layout() -> None:

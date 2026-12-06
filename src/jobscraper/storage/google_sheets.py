@@ -404,6 +404,10 @@ class GoogleSheetsStorage(Storage):
         if book is None:
             raise StorageError("the spreadsheet handle is needed to write dashboard tabs")
 
+        # Decided once per table, before the first write. Recomputing it on a retry would
+        # mistake the header just written by the failed attempt for an already-formatted tab.
+        needs_format: dict[str, bool] = {}
+
         def rewrite() -> None:
             # A full rewrite is idempotent, so the whole pass may be replayed safely.
             existing = {ws.title: ws for ws in book.worksheets()}
@@ -417,15 +421,17 @@ class GoogleSheetsStorage(Storage):
                 matrix = [list(table.headers)] + [
                     [sheet_value(cell) for cell in row] for row in table.rows
                 ]
-                previous_header = [] if created else [h.strip() for h in ws.row_values(1)]
+                if table.name not in needs_format:
+                    previous_header = [] if created else [h.strip() for h in ws.row_values(1)]
+                    # Formats persist, so a matching layout is left alone on later refreshes.
+                    needs_format[table.name] = created or previous_header != table.headers
                 ws.resize(
                     rows=max(len(matrix), 2), cols=len(table.headers)
                 )  # also drops leftover rows
                 ws.update(range_name="A1", values=matrix, value_input_option="RAW")
-                if (
-                    created or previous_header != table.headers
-                ):  # formats persist, so only on a new layout
+                if needs_format[table.name]:
                     self._format_dashboard_tab(ws, table)
+                    needs_format[table.name] = False
 
         _run("dashboard write", rewrite)
 
