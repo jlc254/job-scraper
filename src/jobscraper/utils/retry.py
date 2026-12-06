@@ -47,8 +47,20 @@ def http_status(exc: BaseException) -> int | None:
     return None
 
 
+# Local filesystem errors are OSError subclasses but permanent: never replay them.
+_PERMANENT_OS_ERRORS = (
+    PermissionError,
+    FileNotFoundError,
+    FileExistsError,
+    IsADirectoryError,
+    NotADirectoryError,
+)
+
+
 def _is_transport_error(exc: BaseException) -> bool:
     """A dropped connection, regardless of which layer wrapped it."""
+    if isinstance(exc, _PERMANENT_OS_ERRORS):
+        return False
     # requests wraps connection and timeout failures in IOError (OSError) subclasses.
     if isinstance(exc, OSError):
         return True

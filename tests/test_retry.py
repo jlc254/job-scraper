@@ -64,6 +64,11 @@ def test_transport_errors_are_retryable_but_programming_errors_are_not():
     assert not is_retryable(ValueError("nope"))
 
 
+def test_permanent_local_os_errors_are_not_transport_failures():
+    assert not is_retryable(FileNotFoundError("no such file"))
+    assert not is_retryable(IsADirectoryError("expected a file"))
+
+
 def test_google_auth_transport_errors_are_retryable():
     from google.auth.exceptions import TransportError
 
