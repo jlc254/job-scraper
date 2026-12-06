@@ -248,28 +248,32 @@ class GoogleSheetsStorage(Storage):
     def update_jobs(self, updates: list[JobUpdate]) -> None:
         if not updates:
             return
-        headers, rows = self._read()
-        # Row numbers are read fresh: rows appended earlier in this run have none cached.
-        id_col = headers.index("job_id") if "job_id" in headers else -1
-        row_numbers = {
-            cells[id_col]: offset + 2
-            for offset, cells in enumerate(rows)
-            if id_col >= 0 and len(cells) > id_col and cells[id_col]
-        }
-        data: list[dict[str, Any]] = []
         for update in updates:
             validate_update(update.fields)
-            row_number = row_numbers.get(update.job_id)
-            if row_number is None:
-                continue
-            for column, value in update.fields.items():
-                if column not in headers:
+
+        def write() -> None:
+            # Row positions are resolved per attempt: a retry may follow a user re-sort.
+            headers, rows = self._read()
+            id_col = headers.index("job_id") if "job_id" in headers else -1
+            row_numbers = {
+                cells[id_col]: offset + 2
+                for offset, cells in enumerate(rows)
+                if id_col >= 0 and len(cells) > id_col and cells[id_col]
+            }
+            data: list[dict[str, Any]] = []
+            for update in updates:
+                row_number = row_numbers.get(update.job_id)
+                if row_number is None:
                     continue
-                cell = f"{col_letter(headers.index(column) + 1)}{row_number}"
-                data.append({"range": cell, "values": [[safe_cell(value)]]})
-        if not data:
-            return
-        _run("update", lambda: self._jobs.batch_update(data, value_input_option="RAW"))
+                for column, value in update.fields.items():
+                    if column not in headers:
+                        continue
+                    cell = f"{col_letter(headers.index(column) + 1)}{row_number}"
+                    data.append({"range": cell, "values": [[safe_cell(value)]]})
+            if data:
+                self._jobs.batch_update(data, value_input_option="RAW")
+
+        _run("update", write)
 
     def _append_dicts(
         self, ws: Worksheet, wanted: list[str], rows: list[dict[str, str]], what: str
@@ -351,45 +355,53 @@ class GoogleSheetsStorage(Storage):
     def delete_rows(self, table: str, key_column: str, keys: set[str]) -> int:
         """One batched request, highest rows first so earlier row numbers stay valid."""
         ws = self._worksheet(table)
-        headers, rows = self._values(ws)
-        if key_column not in headers or not keys:
+        if not keys:
             return 0
-        col = headers.index(key_column)
-        numbers = [
-            offset + 2
-            for offset, cells in enumerate(rows)
-            if len(cells) > col and cells[col] in keys
-        ]
-        if not numbers:
-            return 0
-        ranges: list[list[int]] = []
-        for number in sorted(numbers, reverse=True):
-            if ranges and ranges[-1][0] == number + 1:
-                ranges[-1][0] = number
-            else:
-                ranges.append([number, number])
-        requests = [
-            {
-                "deleteDimension": {
-                    "range": {
-                        "sheetId": ws.id,
-                        "dimension": "ROWS",
-                        "startIndex": first - 1,
-                        "endIndex": last,
+
+        def delete() -> int:
+            # Row positions are resolved per attempt: a retry may follow a user re-sort.
+            headers, rows = self._values(ws)
+            if key_column not in headers:
+                return 0
+            col = headers.index(key_column)
+            numbers = [
+                offset + 2
+                for offset, cells in enumerate(rows)
+                if len(cells) > col and cells[col] in keys
+            ]
+            if not numbers:
+                return 0
+            ranges: list[list[int]] = []
+            for number in sorted(numbers, reverse=True):
+                if ranges and ranges[-1][0] == number + 1:
+                    ranges[-1][0] = number
+                else:
+                    ranges.append([number, number])
+            requests = [
+                {
+                    "deleteDimension": {
+                        "range": {
+                            "sheetId": ws.id,
+                            "dimension": "ROWS",
+                            "startIndex": first - 1,
+                            "endIndex": last,
+                        }
                     }
                 }
-            }
-            for first, last in ranges
-        ]
+                for first, last in ranges
+            ]
+            ws.spreadsheet.batch_update({"requests": requests})
+            return len(numbers)
+
         # A 5xx or a lost response may have applied, so only a clean 429 is replayed.
-        _run(
+        deleted = _run(
             "delete",
-            lambda: ws.spreadsheet.batch_update({"requests": requests}),
+            delete,
             retry_statuses=RATE_LIMIT_ONLY,
             retry_transport=False,
         )
         self._row_numbers = {}
-        return len(numbers)
+        return deleted
 
     # -- Phase 8: dashboard tabs --------------------------------------------------
 

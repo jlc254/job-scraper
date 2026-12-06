@@ -20,6 +20,7 @@ class FakeAPIError(Exception):
         status: str = "",
         retry_after: str | None = None,
         reason: str = "",
+        response_status: int | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -31,7 +32,9 @@ class FakeAPIError(Exception):
         if reason:
             self.error["errors"] = [{"reason": reason, "message": message}]
         self.response = types.SimpleNamespace(
-            status_code=code,
+            # gspread leaves code == -1 when the error body is not JSON, but the real
+            # HTTP status is still on the response.
+            status_code=response_status if response_status is not None else code,
             headers={"retry-after": retry_after} if retry_after is not None else {},
             text=message,
         )

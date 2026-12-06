@@ -15,11 +15,36 @@ from jobscraper.utils.retry import (
     RETRYABLE_STATUS,
     call_with_retry,
     describe_sheets_error,
+    http_status,
     is_retryable,
 )
 from tests.helpers import FakeAPIError
 
 PINNED_RETRYABLE = {429, 500, 502, 503, 504}
+
+
+def test_a_permission_error_is_never_retried():
+    # gspread raises a bare PermissionError for a permanent 403 on the open path.
+    assert not is_retryable(PermissionError("no access"))
+
+
+def test_description_follows_the_chained_api_error():
+    cause = FakeAPIError(403, "The caller does not have permission", status="PERMISSION_DENIED")
+    try:
+        raise PermissionError from cause
+    except PermissionError as exc:
+        text = describe_sheets_error(exc)
+    assert "HTTP 403" in text and "PERMISSION_DENIED" in text
+
+
+def test_http_status_prefers_a_real_response_status_over_the_fallback_code():
+    # A non-JSON body makes gspread set code == -1; the response still knows it was a 503.
+    exc = FakeAPIError(
+        -1, "<html>Service Unavailable</html>", status="UNAVAILABLE", response_status=503
+    )
+    assert http_status(exc) == 503
+    assert is_retryable(exc)
+    assert "HTTP 503" in describe_sheets_error(exc)
 
 
 def test_retryable_status_set_is_pinned():

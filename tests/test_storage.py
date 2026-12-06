@@ -281,6 +281,23 @@ def test_update_is_retried_on_a_transient_error():
     assert ws.batch_calls == 2
 
 
+def test_update_re_resolves_rows_when_a_retry_follows_a_reorder():
+    ws = FakeWorksheet([["job_id", "salary"], ["job-a", ""], ["job-b", ""]])
+    ws.batch_errors = [FakeAPIError(429)]
+    original = ws.batch_update
+
+    def batch_update(data, **kw):
+        if ws.batch_errors:  # simulate a user sorting the tab during the retry wait
+            ws.values[1], ws.values[2] = ws.values[2], ws.values[1]
+        original(data, **kw)
+
+    ws.batch_update = batch_update  # type: ignore[method-assign]
+    store = GoogleSheetsStorage(ws)
+    store.update_jobs([JobUpdate(job_id="job-a", fields={"salary": "100k"})])
+    assert {r[0]: r[1] for r in ws.values[1:]} == {"job-a": "100k", "job-b": ""}
+    assert ws.read_calls == 2  # a fresh read per attempt
+
+
 def test_delete_retries_429_but_not_5xx():
     ws = FakeWorksheet([["job_id"], ["a"]])
     ws.spreadsheet.errors = [FakeAPIError(429)]
@@ -294,6 +311,22 @@ def test_delete_retries_429_but_not_5xx():
     with pytest.raises(StorageError, match=r"delete failed.*HTTP 500"):
         store2.delete_rows("jobs", "job_id", {"a"})
     assert ws2.spreadsheet.calls == 1
+
+
+def test_delete_re_resolves_rows_when_a_retry_follows_a_reorder():
+    ws = FakeWorksheet([["job_id"], ["a"], ["b"]])
+    ws.spreadsheet.errors = [FakeAPIError(429)]
+    original = ws.spreadsheet.batch_update
+
+    def batch_update(body):
+        if ws.spreadsheet.errors:  # simulate a user sorting the tab during the retry wait
+            ws.values[1], ws.values[2] = ws.values[2], ws.values[1]
+        original(body)
+
+    ws.spreadsheet.batch_update = batch_update  # type: ignore[method-assign]
+    store = GoogleSheetsStorage(ws)
+    assert store.delete_rows("jobs", "job_id", {"a"}) == 1
+    assert [r[0] for r in ws.values[1:]] == ["b"]
 
 
 def test_from_env_surfaces_the_inner_cause(monkeypatch):
@@ -330,3 +363,45 @@ def test_from_env_surfaces_the_inner_cause(monkeypatch):
     ) as info:
         GoogleSheetsStorage.from_env(environ)
     assert encoded not in str(info.value)
+
+
+def test_from_env_describes_a_permission_error_and_does_not_retry_it(monkeypatch):
+    import base64
+    import json
+    import sys
+    import types
+
+    class FakeCredentials:
+        @classmethod
+        def from_service_account_info(cls, info, scopes):
+            return object()
+
+    service_account = types.ModuleType("google.oauth2.service_account")
+    service_account.Credentials = FakeCredentials  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google.oauth2.service_account", service_account)
+
+    calls = 0
+
+    class FakeBook:
+        def open_by_key(self, key):
+            nonlocal calls
+            calls += 1
+            raise PermissionError from FakeAPIError(
+                403, "The caller does not have permission", status="PERMISSION_DENIED"
+            )
+
+    gspread = types.ModuleType("gspread")
+    gspread.authorize = lambda creds: FakeBook()  # type: ignore[attr-defined]
+    gspread.WorksheetNotFound = type("WorksheetNotFound", (Exception,), {})  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gspread", gspread)
+
+    encoded = base64.b64encode(json.dumps({"type": "service_account"}).encode()).decode()
+    environ = {
+        "GOOGLE_SERVICE_ACCOUNT_JSON_B64": encoded,
+        "GOOGLE_SHEET_ID_JULIET": "sheet-123",
+    }
+    with pytest.raises(
+        StorageError, match=r"could not open the Sheet.*HTTP 403.*PERMISSION_DENIED"
+    ):
+        GoogleSheetsStorage.from_env(environ)
+    assert calls == 1  # a permanent 403 is not retried

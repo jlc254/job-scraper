@@ -33,12 +33,18 @@ _sleep: Callable[[float], None] = time.sleep
 
 
 def http_status(exc: BaseException) -> int | None:
-    """HTTP status carried by a gspread/google-api error, if any."""
+    """HTTP status carried by a gspread/google-api error, if any.
+
+    gspread leaves ``code == -1`` when the error body is not JSON, but the real HTTP
+    status is still on the response, so a non-positive code is not authoritative.
+    """
     code = getattr(exc, "code", None)
-    if isinstance(code, int):
+    if isinstance(code, int) and code > 0:
         return code
     status = getattr(getattr(exc, "response", None), "status_code", None)
-    return status if isinstance(status, int) else None
+    if isinstance(status, int) and status > 0:
+        return status
+    return None
 
 
 def _is_transport_error(exc: BaseException) -> bool:
@@ -53,6 +59,11 @@ def _is_transport_error(exc: BaseException) -> bool:
     return isinstance(exc, TransportError)
 
 
+def _cause(exc: BaseException) -> BaseException | None:
+    cause = exc.__cause__
+    return cause if cause is not None and cause is not exc else None
+
+
 def is_retryable(
     exc: BaseException,
     *,
@@ -64,7 +75,14 @@ def is_retryable(
     Set ``retry_transport=False`` for non-idempotent writes: a dropped connection may mean
     the write already landed, so replaying it could duplicate rows.
     """
+    # gspread raises a bare PermissionError (itself an OSError) for a permanent 403.
+    if isinstance(exc, PermissionError):
+        return False
     status = http_status(exc)
+    if status is None:
+        # A wrapper may hide the APIError that carries the real status.
+        cause = _cause(exc)
+        status = http_status(cause) if cause is not None else None
     if status is not None:
         return status in retry_statuses
     return retry_transport and _is_transport_error(exc)
@@ -157,8 +175,16 @@ def _error_reasons(error: object) -> list[str]:
 def describe_sheets_error(exc: BaseException) -> str:
     """One short, redacted line naming the status, reason and message of a Sheets error."""
     status = http_status(exc)
+    reasons = _error_reasons(getattr(exc, "error", None))
+    if status is None and not reasons:
+        # gspread wraps a permanent 403 in a bare PermissionError; the detail is the cause.
+        cause = _cause(exc)
+        if cause is not None:
+            return _clip(
+                f"{type(exc).__name__} from {describe_sheets_error(cause)}", MAX_DESCRIPTION_CHARS
+            )
     parts = [f"HTTP {status}"] if status is not None else []
-    parts.extend(_error_reasons(getattr(exc, "error", None)))
+    parts.extend(reasons)
     tag = type(exc).__name__
     if parts:
         tag = f"{tag} ({_clip(' '.join(parts), 120)})"
