@@ -1,0 +1,184 @@
+"""Retry/backoff for transient Sheets errors, plus a safe error description (doc 07)."""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from jobscraper.utils.retry import (
+    DEFAULT_ATTEMPTS,
+    MAX_DESCRIPTION_CHARS,
+    MAX_RETRY_AFTER_S,
+    MAX_TOTAL_SLEEP_S,
+    RATE_LIMIT_ONLY,
+    RETRYABLE_STATUS,
+    call_with_retry,
+    describe_sheets_error,
+    is_retryable,
+)
+from tests.helpers import FakeAPIError
+
+
+def test_only_transient_statuses_are_retryable():
+    for status in RETRYABLE_STATUS:
+        assert is_retryable(FakeAPIError(status))
+    for status in (400, 401, 403, 404):
+        assert not is_retryable(FakeAPIError(status))
+
+
+def test_transport_errors_are_retryable_but_programming_errors_are_not():
+    assert is_retryable(ConnectionResetError("reset"))
+    assert is_retryable(TimeoutError("slow"))
+    assert not is_retryable(ValueError("nope"))
+
+
+def test_success_returns_without_sleeping():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        return "ok"
+
+    assert call_with_retry("read", op, sleep=sleeps.append) == "ok"
+    assert calls == [1]
+    assert sleeps == []
+
+
+def test_transient_failure_is_retried_then_succeeds():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        if len(calls) < 3:
+            raise FakeAPIError(503)
+        return "ok"
+
+    assert call_with_retry("read", op, sleep=sleeps.append, rng=random.Random(0)) == "ok"
+    assert len(calls) == 3
+    assert len(sleeps) == 2
+
+
+def test_permanent_failure_is_not_retried():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        raise FakeAPIError(403, "no access")
+
+    with pytest.raises(FakeAPIError):
+        call_with_retry("read", op, sleep=sleeps.append)
+    assert calls == [1]
+    assert sleeps == []
+
+
+def test_gives_up_after_the_attempt_budget():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        raise FakeAPIError(500)
+
+    with pytest.raises(FakeAPIError):
+        call_with_retry("read", op, sleep=sleeps.append, rng=random.Random(0))
+    assert len(calls) == DEFAULT_ATTEMPTS
+    assert len(sleeps) == DEFAULT_ATTEMPTS - 1
+
+
+def test_rate_limit_only_does_not_replay_a_5xx():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        raise FakeAPIError(500)
+
+    with pytest.raises(FakeAPIError):
+        call_with_retry("append", op, sleep=sleeps.append, retry_statuses=RATE_LIMIT_ONLY)
+    assert calls == [1]
+    assert sleeps == []
+
+
+def test_transport_retry_can_be_disabled_for_non_idempotent_writes():
+    calls: list[int] = []
+
+    def op() -> str:
+        calls.append(1)
+        raise ConnectionResetError("reset")
+
+    with pytest.raises(ConnectionResetError):
+        call_with_retry("append", op, retry_transport=False, sleep=lambda _: None)
+    assert calls == [1]
+
+
+def test_rate_limit_only_retries_429():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise FakeAPIError(429)
+        return "ok"
+
+    assert (
+        call_with_retry("append", op, sleep=sleeps.append, retry_statuses=RATE_LIMIT_ONLY) == "ok"
+    )
+    assert len(sleeps) == 1
+
+
+def test_retry_after_is_honoured_and_capped():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise FakeAPIError(429, retry_after="120")
+        return "ok"
+
+    assert call_with_retry("read", op, sleep=sleeps.append) == "ok"
+    assert sleeps == [MAX_RETRY_AFTER_S]
+
+
+def test_total_sleep_is_capped():
+    sleeps: list[float] = []
+
+    def op() -> str:
+        raise FakeAPIError(500)
+
+    with pytest.raises(FakeAPIError):
+        call_with_retry("read", op, attempts=10, sleep=sleeps.append, rng=random.Random(0))
+    assert sum(sleeps) <= MAX_TOTAL_SLEEP_S
+    assert len(sleeps) < 9
+
+
+def test_description_names_status_reason_and_message():
+    exc = FakeAPIError(429, "Quota exceeded for quota metric", status="RESOURCE_EXHAUSTED")
+    text = describe_sheets_error(exc)
+    assert "429" in text
+    assert "RESOURCE_EXHAUSTED" in text
+    assert "Quota exceeded" in text
+
+
+def test_description_is_short_and_redacts_credential_material():
+    secret = "ya29." + "a" * 80
+    exc = FakeAPIError(
+        500,
+        f"UNAVAILABLE https://sheets.googleapis.com/v4/x?key={secret}&token=abc " + "x" * 500,
+        status="UNAVAILABLE",
+    )
+    text = describe_sheets_error(exc)
+    assert len(text) <= MAX_DESCRIPTION_CHARS
+    assert secret not in text
+    assert "[redacted]" in text
+
+
+def test_description_redacts_a_bot_token():
+    token = "123456789:" + "A" * 40
+    text = describe_sheets_error(FakeAPIError(500, f"failed with {token}"))
+    assert token not in text

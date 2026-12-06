@@ -11,7 +11,7 @@ from jobscraper.storage.google_sheets import GoogleSheetsStorage, col_letter
 from jobscraper.storage.rows import JOBS_HEADERS, job_to_row
 from jobscraper.storage.sqlite import SQLiteStorage
 from jobscraper.utils.errors import StorageError
-from tests.helpers import T0, later, make_job
+from tests.helpers import T0, FakeAPIError, later, make_job
 
 
 class FakeSpreadsheet:
@@ -20,10 +20,13 @@ class FakeSpreadsheet:
     def __init__(self, sheet: FakeWorksheet) -> None:
         self.sheet = sheet
         self.calls = 0
+        self.errors: list[Exception] = []
         self.other_requests: list[dict[str, Any]] = []  # formatting and freezing
 
     def batch_update(self, body: dict[str, Any]) -> None:
         self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
         for request in body["requests"]:
             if "deleteDimension" not in request:
                 self.other_requests.append(request)
@@ -42,6 +45,14 @@ class FakeWorksheet:
         self.values = values or []
         self.title = title
         self.fail_appends = 0
+        self.read_errors: list[Exception] = []
+        self.append_errors: list[Exception] = []
+        self.update_errors: list[Exception] = []
+        self.batch_errors: list[Exception] = []
+        self.read_calls = 0
+        self.append_calls = 0
+        self.update_calls = 0
+        self.batch_calls = 0
         self.spreadsheet = FakeSpreadsheet(self)
 
     def row_values(self, index: int) -> list[Any]:
@@ -56,9 +67,15 @@ class FakeWorksheet:
             self.values = [row[:cols] for row in self.values]
 
     def get_all_values(self) -> list[list[Any]]:
+        self.read_calls += 1
+        if self.read_errors:
+            raise self.read_errors.pop(0)
         return [list(r) for r in self.values]
 
     def update(self, *, range_name: str, values: list[list[Any]], **kw: Any) -> None:
+        self.update_calls += 1
+        if self.update_errors:
+            raise self.update_errors.pop(0)
         if range_name == "A1":  # a full matrix from the top left corner
             while len(self.values) < len(values):
                 self.values.append([])
@@ -71,12 +88,18 @@ class FakeWorksheet:
         self.values[0] = list(values[0])
 
     def append_rows(self, values: list[list[Any]], **kw: Any) -> None:
+        self.append_calls += 1
         if self.fail_appends:
             self.fail_appends -= 1
             raise RuntimeError("quota")
+        if self.append_errors:
+            raise self.append_errors.pop(0)
         self.values.extend([list(map(str, r)) for r in values])
 
     def batch_update(self, data: list[dict[str, Any]], **kw: Any) -> None:
+        self.batch_calls += 1
+        if self.batch_errors:
+            raise self.batch_errors.pop(0)
         for item in data:
             m = re.fullmatch(r"([A-Z]+)(\d+)", item["range"])
             assert m, item["range"]
@@ -206,3 +229,104 @@ def test_persist_recovers_after_one_failure(tmp_path: Any) -> None:
     out = dedupe_jobs([make_job()], store, T0, [])
     persist(store, out, tmp_path)
     assert len(ws.values) == 2 and not list(tmp_path.glob("unsaved-*.json"))
+
+
+def test_read_failure_names_the_operation_and_status():
+    ws = FakeWorksheet([["job_id"]])
+    ws.read_errors = [FakeAPIError(500, "backend error", status="UNAVAILABLE")] * 4
+    store = GoogleSheetsStorage(ws)
+    with pytest.raises(StorageError, match=r"read jobs failed.*HTTP 500.*UNAVAILABLE"):
+        store.load_index()
+
+
+def test_read_is_retried_on_a_transient_error():
+    ws = FakeWorksheet([["job_id"]])
+    ws.read_errors = [FakeAPIError(503)]
+    store = GoogleSheetsStorage(ws)
+    assert store.load_index() == []
+    assert ws.read_calls == 2
+
+
+def test_read_does_not_retry_a_permission_error():
+    ws = FakeWorksheet([["job_id"]])
+    ws.read_errors = [FakeAPIError(403, "no access", status="PERMISSION_DENIED")]
+    store = GoogleSheetsStorage(ws)
+    with pytest.raises(StorageError, match="PERMISSION_DENIED"):
+        store.load_index()
+    assert ws.read_calls == 1
+
+
+def test_appends_retry_429_then_succeed():
+    ws = FakeWorksheet()
+    ws.append_errors = [FakeAPIError(429), FakeAPIError(429)]
+    store = GoogleSheetsStorage(ws)
+    store.append_jobs([make_job()])
+    assert ws.append_calls == 3
+
+
+def test_appends_never_replay_a_5xx():
+    ws = FakeWorksheet()
+    ws.append_errors = [FakeAPIError(500)]
+    store = GoogleSheetsStorage(ws)
+    with pytest.raises(StorageError, match=r"append failed.*HTTP 500"):
+        store.append_jobs([make_job()])
+    assert ws.append_calls == 1
+
+
+def test_update_is_retried_on_a_transient_error():
+    ws = FakeWorksheet([["job_id", "salary"], ["job-a", ""]])
+    ws.batch_errors = [FakeAPIError(503)]
+    store = GoogleSheetsStorage(ws)
+    store.update_jobs([JobUpdate(job_id="job-a", fields={"salary": "100k"})])
+    assert ws.batch_calls == 2
+
+
+def test_delete_retries_429_but_not_5xx():
+    ws = FakeWorksheet([["job_id"], ["a"]])
+    ws.spreadsheet.errors = [FakeAPIError(429)]
+    store = GoogleSheetsStorage(ws)
+    assert store.delete_rows("jobs", "job_id", {"a"}) == 1
+    assert ws.spreadsheet.calls == 2
+
+    ws2 = FakeWorksheet([["job_id"], ["a"]])
+    ws2.spreadsheet.errors = [FakeAPIError(500)]
+    store2 = GoogleSheetsStorage(ws2)
+    with pytest.raises(StorageError, match=r"delete failed.*HTTP 500"):
+        store2.delete_rows("jobs", "job_id", {"a"})
+    assert ws2.spreadsheet.calls == 1
+
+
+def test_from_env_surfaces_the_inner_cause(monkeypatch):
+    import base64
+    import json
+    import sys
+    import types
+
+    class FakeCredentials:
+        @classmethod
+        def from_service_account_info(cls, info, scopes):
+            return object()
+
+    service_account = types.ModuleType("google.oauth2.service_account")
+    service_account.Credentials = FakeCredentials  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google.oauth2.service_account", service_account)
+
+    class FakeBook:
+        def open_by_key(self, key):
+            raise FakeAPIError(503, "backend unavailable", status="UNAVAILABLE")
+
+    gspread = types.ModuleType("gspread")
+    gspread.authorize = lambda creds: FakeBook()  # type: ignore[attr-defined]
+    gspread.WorksheetNotFound = type("WorksheetNotFound", (Exception,), {})  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gspread", gspread)
+
+    encoded = base64.b64encode(json.dumps({"type": "service_account"}).encode()).decode()
+    environ = {
+        "GOOGLE_SERVICE_ACCOUNT_JSON_B64": encoded,
+        "GOOGLE_SHEET_ID_JULIET": "sheet-123",
+    }
+    with pytest.raises(
+        StorageError, match=r"could not open the Sheet.*HTTP 503.*UNAVAILABLE"
+    ) as info:
+        GoogleSheetsStorage.from_env(environ)
+    assert encoded not in str(info.value)

@@ -22,6 +22,7 @@ from jobscraper.publish import (
     build_rows,
     check_guard,
 )
+from jobscraper.utils.retry import describe_sheets_error
 
 if TYPE_CHECKING:  # psycopg is only imported for real publishes, so keep types out of runtime.
     from jobscraper.storage.neon import PublishBaseline
@@ -90,7 +91,7 @@ def run_publish(
         try:
             sheet_rows = list(load_rows())
         except Exception as exc:  # boundary: any Sheet failure maps to one exit code
-            out(f"[{profile}] Could not read the Sheet: {type(exc).__name__}")
+            out(f"[{profile}] Could not read the Sheet: {describe_sheets_error(exc)}")
             worst = max(worst, EXIT_SHEET)
             continue
         plan = build_rows(sheet_rows, settings, now, profile)

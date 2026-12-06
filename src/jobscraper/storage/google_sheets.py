@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+from collections.abc import Callable
 from typing import Any, Protocol, cast
 
 from jobscraper.models import ExcludedRecord, Job, JobUpdate, SourceRun, StoredJob
@@ -28,9 +29,40 @@ from jobscraper.storage.rows import (
 )
 from jobscraper.utils.cells import safe_cell
 from jobscraper.utils.errors import StorageError
+from jobscraper.utils.retry import (
+    RATE_LIMIT_ONLY,
+    RETRYABLE_STATUS,
+    call_with_retry,
+    describe_sheets_error,
+)
 
 log = logging.getLogger(__name__)
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
+
+
+def _run[T](
+    operation: str,
+    func: Callable[[], T],
+    *,
+    retry_statuses: frozenset[int] = RETRYABLE_STATUS,
+    retry_transport: bool = True,
+) -> T:
+    """Retry transient failures, then raise a StorageError that names the real cause.
+
+    The JSON log formatter records only the exception type, so the status and reason
+    have to travel in the message or the CI log stays uninformative.
+    """
+    try:
+        return call_with_retry(
+            operation,
+            func,
+            retry_statuses=retry_statuses,
+            retry_transport=retry_transport,
+        )
+    except StorageError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - third-party errors vary
+        raise StorageError(f"{operation} failed: {describe_sheets_error(exc)}") from exc
 
 
 class Worksheet(Protocol):
@@ -104,31 +136,53 @@ class GoogleSheetsStorage(Storage):
         try:
             info = json.loads(base64.b64decode(encoded))
             creds = Credentials.from_service_account_info(info, scopes=SCOPES)  # type: ignore[no-untyped-call]
-            book = gspread.authorize(creds).open_by_key(sheet_id)
+        except Exception as exc:  # noqa: BLE001 - credential decoding errors vary
+            raise StorageError(f"could not open the Sheet: {describe_sheets_error(exc)}") from exc
 
-            def tab(title: str, *, cols: int = 20) -> Worksheet:
-                try:
-                    return cast(Worksheet, book.worksheet(title))
-                except gspread.WorksheetNotFound:
-                    return cast(Worksheet, book.add_worksheet(title=title, rows=1000, cols=cols))
-
-            jobs_ws = tab("Jobs", cols=max(20, len(JOBS_HEADERS)))
-            storage = cls(
-                jobs_ws,
-                tab("Runs"),
-                tab("Excluded"),
-                tab("Health"),
-                book=book,
+        try:
+            book = call_with_retry(
+                "open the Sheet", lambda: gspread.authorize(creds).open_by_key(sheet_id)
             )
-            storage._ensure_headers(JOBS_HEADERS, jobs_ws)
-            return storage
-        except Exception as exc:  # noqa: BLE001 - third-party errors vary; message stays generic
-            raise StorageError(f"could not open the Sheet ({type(exc).__name__})") from exc
+        except Exception as exc:  # noqa: BLE001 - third-party errors vary
+            raise StorageError(f"could not open the Sheet: {describe_sheets_error(exc)}") from exc
+
+        def find_tab(title: str) -> Worksheet | None:
+            try:
+                return cast(Worksheet, book.worksheet(title))
+            except gspread.WorksheetNotFound:
+                return None
+
+        def create_tab(title: str, cols: int) -> Worksheet:
+            try:
+                return cast(Worksheet, book.add_worksheet(title=title, rows=1000, cols=cols))
+            except Exception:
+                # A create can land even when its response was lost: re-check before replaying.
+                existing = find_tab(title)
+                if existing is not None:
+                    return existing
+                raise
+
+        def tab(title: str, *, cols: int = 20) -> Worksheet:
+            found = _run(f"open tab {title}", lambda: find_tab(title))
+            if found is not None:
+                return found
+            return _run(f"create tab {title}", lambda: create_tab(title, cols))
+
+        jobs_ws = tab("Jobs", cols=max(20, len(JOBS_HEADERS)))
+        storage = cls(
+            jobs_ws,
+            tab("Runs"),
+            tab("Excluded"),
+            tab("Health"),
+            book=book,
+        )
+        storage._ensure_headers(JOBS_HEADERS, jobs_ws)
+        return storage
 
     # -- reading ------------------------------------------------------------
 
     def _read(self) -> tuple[list[str], list[list[str]]]:
-        values = self._jobs.get_all_values()
+        values = _run("read jobs", self._jobs.get_all_values)
         if not values:
             return [], []
         return [h.strip() for h in values[0]], values[1:]
@@ -137,7 +191,9 @@ class GoogleSheetsStorage(Storage):
         """Add any missing columns at the end of the header row. Never reorders."""
         headers = self._headers_cache.get(ws.id)
         if headers is None:
-            headers = [h.strip() for h in ws.row_values(1)]
+            headers = [
+                h.strip() for h in _run(f"headers:{ws.title} read", lambda: ws.row_values(1))
+            ]
 
         missing = [h for h in wanted if h not in headers]
         if not missing:
@@ -146,8 +202,13 @@ class GoogleSheetsStorage(Storage):
 
         merged = [*headers, *missing]
         # Keyword arguments: gspread 5 and 6 order the positional ones differently.
-        ws.update(
-            range_name=f"A1:{col_letter(len(merged))}1", values=[merged], value_input_option="RAW"
+        _run(
+            f"headers:{ws.title} write",
+            lambda: ws.update(
+                range_name=f"A1:{col_letter(len(merged))}1",
+                values=[merged],
+                value_input_option="RAW",
+            ),
         )
         log.info("added missing sheet columns", extra={"ctx": {"count": len(missing)}})
         self._headers_cache[ws.id] = merged
@@ -176,10 +237,13 @@ class GoogleSheetsStorage(Storage):
         for job in jobs:
             row = job_to_row(job)
             values.append([row.get(h, "") for h in headers])
-        try:
-            self._jobs.append_rows(values, value_input_option="RAW")
-        except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"append failed ({type(exc).__name__})") from exc
+        # A 5xx or a lost response may have applied, so only a clean 429 is replayed.
+        _run(
+            "append",
+            lambda: self._jobs.append_rows(values, value_input_option="RAW"),
+            retry_statuses=RATE_LIMIT_ONLY,
+            retry_transport=False,
+        )
 
     def update_jobs(self, updates: list[JobUpdate]) -> None:
         if not updates:
@@ -205,10 +269,7 @@ class GoogleSheetsStorage(Storage):
                 data.append({"range": cell, "values": [[safe_cell(value)]]})
         if not data:
             return
-        try:
-            self._jobs.batch_update(data, value_input_option="RAW")
-        except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"update failed ({type(exc).__name__})") from exc
+        _run("update", lambda: self._jobs.batch_update(data, value_input_option="RAW"))
 
     def _append_dicts(
         self, ws: Worksheet, wanted: list[str], rows: list[dict[str, str]], what: str
@@ -216,12 +277,16 @@ class GoogleSheetsStorage(Storage):
         if not rows:
             return
         headers = self._ensure_headers(wanted, ws)
-        try:
-            ws.append_rows(
-                [[safe_cell(r.get(h, "")) for h in headers] for r in rows], value_input_option="RAW"
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"{what} append failed ({type(exc).__name__})") from exc
+        # A 5xx or a lost response may have applied, so only a clean 429 is replayed.
+        _run(
+            f"{what} append",
+            lambda: ws.append_rows(
+                [[safe_cell(r.get(h, "")) for h in headers] for r in rows],
+                value_input_option="RAW",
+            ),
+            retry_statuses=RATE_LIMIT_ONLY,
+            retry_transport=False,
+        )
 
     def append_run(self, row: dict[str, str]) -> None:
         if self._runs is not None:
@@ -239,7 +304,7 @@ class GoogleSheetsStorage(Storage):
     def load_excluded_ids(self) -> set[str]:
         if self._excluded is None:
             return set()
-        values = self._excluded.get_all_values()
+        values = _run("read excluded", self._excluded.get_all_values)
         if not values or "job_id" not in values[0]:
             return set()
         col = [h.strip() for h in values[0]].index("job_id")
@@ -273,7 +338,7 @@ class GoogleSheetsStorage(Storage):
 
     @staticmethod
     def _values(ws: Worksheet) -> tuple[list[str], list[list[str]]]:
-        values = ws.get_all_values()
+        values = _run(f"read {ws.title}", ws.get_all_values)
         return ([h.strip() for h in values[0]], values[1:]) if values else ([], [])
 
     def load_table(self, table: str) -> list[dict[str, str]]:
@@ -316,10 +381,13 @@ class GoogleSheetsStorage(Storage):
             }
             for first, last in ranges
         ]
-        try:
-            ws.spreadsheet.batch_update({"requests": requests})
-        except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"delete failed ({type(exc).__name__})") from exc
+        # A 5xx or a lost response may have applied, so only a clean 429 is replayed.
+        _run(
+            "delete",
+            lambda: ws.spreadsheet.batch_update({"requests": requests}),
+            retry_statuses=RATE_LIMIT_ONLY,
+            retry_transport=False,
+        )
         self._row_numbers = {}
         return len(numbers)
 
@@ -332,15 +400,18 @@ class GoogleSheetsStorage(Storage):
         because Looker only reads a column as a date if the cells are real Sheets dates. Blank
         values are written as "" so a shrinking table never leaves stale cells behind.
         """
-        if self._book is None:
+        book = self._book
+        if book is None:
             raise StorageError("the spreadsheet handle is needed to write dashboard tabs")
-        try:
-            existing = {ws.title: ws for ws in self._book.worksheets()}
+
+        def rewrite() -> None:
+            # A full rewrite is idempotent, so the whole pass may be replayed safely.
+            existing = {ws.title: ws for ws in book.worksheets()}
             for table in tables:
                 ws = existing.get(table.name)
                 created = ws is None
                 if ws is None:
-                    ws = self._book.add_worksheet(
+                    ws = book.add_worksheet(
                         title=table.name, rows=max(len(table.rows) + 1, 2), cols=len(table.headers)
                     )
                 matrix = [list(table.headers)] + [
@@ -355,10 +426,8 @@ class GoogleSheetsStorage(Storage):
                     created or previous_header != table.headers
                 ):  # formats persist, so only on a new layout
                     self._format_dashboard_tab(ws, table)
-        except StorageError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise StorageError(f"dashboard write failed ({type(exc).__name__})") from exc
+
+        _run("dashboard write", rewrite)
 
     @staticmethod
     def _format_dashboard_tab(ws: Worksheet, table: DashboardTable) -> None:

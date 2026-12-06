@@ -17,6 +17,10 @@ Principle: a failure in one source, one job or one message never stops the run.
 | Zero results | Compare with the source's median of recent runs. A sudden zero raises a degraded alarm (usually a layout or API change) |
 | Partial scrape | Keep what parsed, record counts, report as partial |
 | Storage failure | Retry once. If still failing, upload results as a GitHub Actions artifact (e.g., `output/unsaved-*.json`) and alert. No data lost |
+| Sheets API 429 | Retry with exponential backoff plus jitter, honoring `Retry-After` (cap 60 s, 90 s total) |
+| Sheets API 5xx, 502, 503, 504 | Retry only idempotent calls (reads, full dashboard rewrites). Never replay `append_rows` or `delete_rows`, which may already have applied |
+| Sheets API 401, 403, 404 | No retry. The `StorageError` message names the HTTP status and reason, so the CI log says what actually failed |
+| Sheets API transport error | Retry reads and full rewrites. Never replay a write that may have landed |
 | Telegram failure | Retry. If it fails, results remain in the Sheet and the next run resends unsent jobs (via `notified_at`) |
 | Whole run crash | Workflow failure alert. Optional dead-man's-switch ping (for example a Healthchecks.io free check) so silence also raises an alarm |
  

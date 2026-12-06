@@ -268,7 +268,22 @@ def test_sheet_read_failure_exit_code():
         )
         == EXIT_SHEET
     )
-    assert "quota" not in lines[0]  # only the exception type is reported
+    # The cause has to reach the CI log; the type alone is not actionable.
+    assert "OSError" in lines[0] and "quota" in lines[0]
+
+
+def test_sheet_read_failure_redacts_url_secrets():
+    def boom():
+        raise OSError("GET https://sheets.example/v4/x?key=super-secret failed")
+
+    lines: list[str] = []
+    assert (
+        run_publish(
+            loaders={"support": boom}, dsn="x", settings=SETTINGS, dry_run=True, out=lines.append
+        )
+        == EXIT_SHEET
+    )
+    assert "super-secret" not in lines[0] and "[redacted]" in lines[0]
 
 
 def test_missing_secret_is_config_error():
