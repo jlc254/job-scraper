@@ -174,17 +174,18 @@ API and with live role logins — hostnames only, no passwords.
 | GitHub publish + weekly dump | `NEON_DATABASE_URL_PUBLISHER` | `drill/2026-11-02` | `ep-ancient-waterfall-b55wkxu3.c-7.us-east-2.aws.neon.tech` | `jobs_publisher`, direct |
 | Migrations | `NEON_DATABASE_URL` | `main` (target) | `ep-lingering-dawn-b57024s9.c-7.us-east-2.aws.neon.tech` | `neondb_owner`, direct |
 | Vercel preview for this branch | `DATABASE_URL` / `DATABASE_URL_UNPOOLED` (preview, branch `db/w4-schema-hardening`) | `preview/db/w4-schema-hardening` | `ep-plain-sun-b5nu3cuh[-pooler].c-7.us-east-2.aws.neon.tech` | `neondb_owner`, pooled + direct |
-| Vercel development | `DATABASE_URL` / `DATABASE_URL_UNPOOLED` (development) | **none — dead** | `ep-quiet-dust-b5ew9agb.c-7.us-east-2.aws.neon.tech` (deleted) | `neondb_owner` |
+| Vercel development | `DATABASE_URL` / `DATABASE_URL_UNPOOLED` (development) | `main` | `ep-lingering-dawn-b57024s9[-pooler].c-7.us-east-2.aws.neon.tech` | `neondb_owner`, pooled + direct |
 
 - The production and preview hosts were read from the Vercel project API; the
   publish host was confirmed by logging in as `jobs_publisher` and reading
   `publish_meta`.
 - Do not point the dashboard or the publisher at `main` until the drill publish
   is copied over and verified. See [restore-drill.md](database/restore-drill.md).
-- The Vercel **development** variables still name `ep-quiet-dust-b5ew9agb`,
-  which is no longer in the Neon project. `vercel dev` with those values cannot
-  connect. Repoint them at `main` (or at a preview branch) before using the
-  development environment.
+- The Vercel **development** variables used to name `ep-quiet-dust-b5ew9agb`,
+  which is no longer in the Neon project, so `vercel dev` could not connect.
+  Both were repointed to `main` as `neondb_owner` on 2026-12-07 and the pooled
+  and direct connections were verified by a live login (169 jobs). Development
+  only; production is untouched.
 - Vercel production also carries a sensitive `NEON_DATABASE_URL_PUBLISHER`.
   Its value is not readable through the API; the GitHub secret is the one the
   workflows use, so treat the Vercel copy as unused until proven otherwise.

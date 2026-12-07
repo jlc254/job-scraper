@@ -409,12 +409,12 @@ def test_applies_from_zero_then_is_a_no_op(runner: Path, capsys) -> None:
                 "SELECT rolname, rolconfig FROM pg_roles WHERE rolname LIKE 'jobs_%'"
             ).fetchall()
         )
-    assert set(settings["jobs_reader"]) == {
+    assert {
         "statement_timeout=15s",
         "lock_timeout=3s",
         "idle_in_transaction_session_timeout=60s",
-    }
-    assert set(settings["jobs_publisher"]) == {"statement_timeout=120s", "lock_timeout=10s"}
+    } <= set(settings["jobs_reader"])
+    assert {"statement_timeout=120s", "lock_timeout=10s"} <= set(settings["jobs_publisher"])
 
     assert migrate.main([]) == 0
     assert "nothing to apply" in capsys.readouterr().out

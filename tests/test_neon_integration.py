@@ -264,9 +264,10 @@ def rejects(job: dict) -> None:
         _insert(job)
 
 
-def test_score_above_100_is_rejected():
+@pytest.mark.parametrize("score", [-1, 101])
+def test_score_out_of_range_is_rejected(score):
     job = rows("score", now=RUN1).rows[0]
-    job["match_score"] = 101
+    job["match_score"] = score
     rejects(job)
 
 

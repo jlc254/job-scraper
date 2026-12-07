@@ -2,11 +2,12 @@
 
 - **Finding:** SEC-05 (bound runaway statements per role)
 - **Migration:** `migrations/006_role_timeouts.sql`
-- **Status:** **provisional** — the ceilings are recorded and enforced, but the
-  live measurement that signs them off has not run yet. This note is the record
-  of both the measurement that was possible locally and the operator steps that
-  finish it. A 15 s ceiling that cuts off a healthy dashboard query is a defect,
-  not a fix.
+- **Status:** **partially verified** — `005`–`007` are applied to `main` and to
+  `preview/db/w4-schema-hardening`, and the reader ceiling was proven live by a
+  real password login (2026-12-07). The dashboard-traffic measurement still has
+  not run on the production branch: production reads `drill/2026-11-02`, which
+  remains at `001`–`004`. A 15 s ceiling that cuts off a healthy dashboard query
+  is a defect, not a fix.
 
 ## Why measure first
 
@@ -30,7 +31,7 @@ sign-off.
 
 1. Load the dashboard so its real statements are recorded: the list page with a
    full-text search and all filters, the count query, the five-way facet
-   `UNION`, the skill facet, and the overview. Paginate once so the `OFFSET`
+   `UNION ALL`, the skill facet, and the overview. Paginate once so the `OFFSET`
    path is exercised.
 2. Read the slowest recorded statements:
 
@@ -54,14 +55,19 @@ sign-off.
 
 ### Publisher ceiling
 
-Time one real publish:
+`statement_timeout` is a per-statement limit, not a transaction limit, so the
+wall time of a whole publish is the wrong input. Measure the slowest individual
+SQL statement (or batched statement) a publish issues — via `pg_stat_statements`
+after a real publish, or by timing each statement — and size
+`statement_timeout` above that value with margin. Time one real publish only to
+confirm the end-to-end path:
 
 ```bash
 python main.py publish --only <profile>
 ```
 
-`120s` must exceed that duration with margin. If one publish takes over `60s`,
-raise `jobs_publisher.statement_timeout` to `300s` before applying.
+If any single statement the publish issues takes over `60s`, raise
+`jobs_publisher.statement_timeout` to `300s` before applying.
 
 Record both numbers below, with the query and the value that justified each
 ceiling.
@@ -80,12 +86,12 @@ replace the Neon measurement, because row counts and hardware differ.
 
 | Dashboard statement | calls | max_ms | total_ms |
 | --- | ---: | ---: | ---: |
-| Five-way facet `UNION` (source, status, work type, eligibility, employment type) | 1 | **32.0** | 32.0 |
+| Five-way facet `UNION ALL` (source, status, work type, eligibility, employment type) | 1 | **32.0** | 32.0 |
 | Skill facet (`unnest(skills_matched)`, `LIMIT 40`) | 1 | **24.5** | 24.5 |
 | Filtered list count (search + tier + score + age) | 1 | **8.9** | 8.9 |
 | List page 25 (search + tier + score + age, sorted by score) | 1 | **1.3** | 1.3 |
 
-The slowest normal dashboard statement was the facet `UNION` at **32.0 ms**.
+The slowest normal dashboard statement was the facet `UNION ALL` at **32.0 ms**.
 The provisional reader ceiling of **15 s** is therefore more than 400× the
 observed worst case: it cannot cut a healthy query on this data shape, and it
 still bounds a runaway statement. The live run must confirm the number on real
@@ -112,7 +118,7 @@ password login (`psql -U jobs_reader`), not `SET ROLE`.
 | `jobs_reader` | `SHOW statement_timeout` on login | `15s` | `15s` |
 | `jobs_reader` | `SELECT pg_sleep(20)` | cancel at 15 s | `canceling statement due to statement timeout`, exit 1 |
 | `jobs_reader` | `SHOW lock_timeout` on login | `3s` | `3s` |
-| `jobs_reader` | `SELECT count(*)` while `jobs` held `ACCESS EXCLUSIVE` | cancel at 3 s | `canceling statement due to lock timeout` at 4 s |
+| `jobs_reader` | `SELECT count(*)` while `jobs` held `ACCESS EXCLUSIVE` by a **separately started, verified** holder session | cancel at 3 s | `canceling statement due to lock timeout` at 4 s |
 | `jobs_reader` | idle 65 s inside `BEGIN` | terminate at 60 s | `FATAL: terminating connection due to idle-in-transaction timeout` at 65 s |
 | `jobs_publisher` | `SHOW statement_timeout` / `lock_timeout` on login | `2min` / `10s` | `2min` / `10s` |
 | `jobs_publisher` | `SELECT pg_sleep(200)` | cancel at 120 s | `canceling statement due to statement timeout`, exit 1, 121 s elapsed |
@@ -120,14 +126,36 @@ password login (`psql -U jobs_reader`), not `SET ROLE`.
 The elapsed times are wall-clock including container startup, so the small
 overshoot over each ceiling (1–5 s) is the harness, not the timeout.
 
+## Live enforcement check — 2026-12-07
+
+`006_role_timeouts` was applied to `preview/db/w4-schema-hardening` and to
+`main` through `scripts/migrate.py` (owner/direct connection). `pg_roles` on both
+branches now shows:
+
+- `jobs_reader`: `statement_timeout=15s`, `lock_timeout=3s`,
+  `idle_in_transaction_session_timeout=60s`
+- `jobs_publisher`: `statement_timeout=120s`, `lock_timeout=10s`
+
+A real password login as `jobs_reader` against the preview endpoint then read
+the effective settings (`15000` / `3000` / `60000` ms) and ran
+`SELECT pg_sleep(20)`, which was cancelled at **15.3 s** with
+`canceling statement due to statement timeout`. That is the same ceiling proven
+locally, now proven through Neon's own role login rather than `SET ROLE`.
+
+`007_integrity_constraints` was verified live at the same time: inserting
+`match_score = 101` raised `jobs_match_score_range`, inserting
+`application_status = 'Archived'` raised `jobs_application_status_allowed`, and a
+valid row was accepted and removed. Both branches held **zero** violating rows
+before the constraint was added (main 169 jobs, preview 169, drill 185).
+
 ## Provisional ceilings
 
 | Role | Setting | Value | Basis |
 | --- | --- | --- | --- |
-| `jobs_reader` | `statement_timeout` | `15s` | Local worst case 32.0 ms; live confirmation pending |
+| `jobs_reader` | `statement_timeout` | `15s` | Local worst case 32.0 ms; live dashboard measurement still pending because production reads `drill/2026-11-02` (unmigrated) |
 | `jobs_reader` | `lock_timeout` | `3s` | Read-only role; waiting on a publish lock should fail fast |
 | `jobs_reader` | `idle_in_transaction_session_timeout` | `60s` | Read-only role should never hold a transaction open |
-| `jobs_publisher` | `statement_timeout` | `120s` | One transaction of batched upserts; live publish timing pending |
+| `jobs_publisher` | `statement_timeout` | `120s` | One transaction of batched upserts; live publish timing still pending |
 | `jobs_publisher` | `lock_timeout` | `10s` | Fail rather than queue behind a long reader |
 
 Role settings apply at login. Existing pooled connections keep the old values
@@ -136,71 +164,68 @@ can disagree with `pg_roles.rolconfig`.
 
 ## Live measurement and sign-off (operator checklist)
 
-This is the part that needs the owner DSN and console access, which this
-checkout does not have.
+`005`–`007` are applied to `main` and `preview/db/w4-schema-hardening` (owner
+direct DSN through `scripts/migrate.py`). The checks below are split into what
+is done and what still needs the branch production reads.
 
-- [ ] Connect with the **direct** (non-pooled) owner DSN, not the `-pooler`
-      host. `neondb_owner` is the role that may install the extension and
-      `ALTER ROLE`; do not grant superuser to an application role.
-- [ ] Apply `005`, then `006`, then `007` to `devtest`:
+Done on 2026-12-07:
 
-      python scripts/migrate.py --to 005_pg_stat_statements
-      python scripts/migrate.py --to 006_role_timeouts
-      python scripts/migrate.py --to 007_integrity_constraints
+- [x] Connect with the **direct** (non-pooled) owner DSN. `neondb_owner` is the
+      role that may install the extension and `ALTER ROLE`; no superuser was
+      granted to an application role.
+- [x] Apply `005`, then `006`, then `007` (both branches, in order).
+- [x] `pg_extension` shows `pg_stat_statements` 1.12; `pg_stat_statements` was
+      collecting (131 tracked statements after the preview apply).
+- [x] `pg_roles.rolconfig` shows the settings above on both branches.
+- [x] Enforcement through a real `jobs_reader` login: `pg_sleep(20)` cancelled
+      at 15.3 s. (No compute restart was needed — a new login picks up
+      `rolconfig`.)
 
-- [ ] Verify the extension is installed:
+Still to do:
 
-      SELECT extname FROM pg_extension WHERE extname = 'pg_stat_statements';
-
-- [ ] Restart the compute (or wait for scale-to-zero) so
-      `shared_preload_libraries` and the new role settings reach new sessions.
-- [ ] Verify the settings:
-
-      SELECT rolname, rolconfig FROM pg_roles WHERE rolname LIKE 'jobs_%';
-
-- [ ] Load the dashboard with search and filters, then run the reader query
-      above. Record the **max_ms** and the query in this file.
-- [ ] Time one real publish. Record the duration in this file.
-- [ ] Enforcement. **Each check must be a real login as that role** — `psql
-      "postgresql://jobs_reader:…@…"` — because `SET ROLE` does **not** apply
-      `rolconfig` and will show a false pass. Each check is its own connection:
-
-      -- as jobs_reader: must fail at 15 s
-      SELECT pg_sleep(20);
-      -- as jobs_reader: must fail at 3 s while another session holds
-      --   BEGIN; LOCK TABLE jobs IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;
-      SELECT count(*) FROM jobs;
-      -- as jobs_reader: must be terminated at 60 s
-      --   BEGIN; SELECT 1;  (then leave the connection idle for 65 s)
-      -- as jobs_publisher: must fail at 120 s
-      SELECT pg_sleep(200);
-
-  Confirm each fails. A command that succeeds means the settings did not reach
-  the session (compute not restarted), not that the ceiling is unnecessary.
-
-- [ ] If the reader worst case is above roughly 5 s, raise
-      `jobs_reader.statement_timeout` before sign-off; if a publish takes over
-      60 s, raise `jobs_publisher.statement_timeout` to `300s`. If `006` has
-      already been applied, make the change in a new migration rather than
-      editing the applied file.
 - [ ] Apply the same chain to the branch production actually reads
       (`drill/2026-11-02` as of 2026-12-07), outside the 03:07 and 13:07 UTC
-      publish windows; then to `main` when production is moved back.
+      publish windows.
+- [ ] Load the dashboard against that branch with search and filters, then run
+      the reader query above. Record the **max_ms** and the query in this file,
+      replacing the local 32.0 ms figure if it is larger.
+- [ ] Time one real publish and record the duration.
+- [ ] Re-run the remaining enforcement checks as real logins (lock wait, idle
+      in transaction, publisher sleep) on the production branch.
+
+A command that succeeds means the settings did not reach the session, not that
+the ceiling is unnecessary. If the reader worst case is above roughly 5 s, raise
+`jobs_reader.statement_timeout` before sign-off; if a publish takes over 60 s,
+raise `jobs_publisher.statement_timeout` to `300s`. If `006` has already been
+applied, make the change in a new migration rather than editing the applied
+file.
 
 ## Rollback
 
-No data is touched. Reset the role settings, then re-run `006` to reapply:
+No data is touched. `RESET` clears the role settings; re-running `006` through
+the migration runner will **not** reapply them because `schema_migrations` still
+marks `006` as applied (the runner skips applied versions). Either remove the
+`006_role_timeouts` row from `schema_migrations` (or reset the database) before
+re-running, or reapply the settings directly:
 
 ```sql
-ALTER ROLE jobs_reader RESET statement_timeout;
-ALTER ROLE jobs_reader RESET lock_timeout;
-ALTER ROLE jobs_reader RESET idle_in_transaction_session_timeout;
-ALTER ROLE jobs_publisher RESET statement_timeout;
-ALTER ROLE jobs_publisher RESET lock_timeout;
+ALTER ROLE jobs_reader SET statement_timeout = '15s';
+ALTER ROLE jobs_reader SET lock_timeout = '3s';
+ALTER ROLE jobs_reader SET idle_in_transaction_session_timeout = '60s';
+ALTER ROLE jobs_publisher SET statement_timeout = '120s';
+ALTER ROLE jobs_publisher SET lock_timeout = '10s';
 ```
 
-`005` rolls back with `DROP EXTENSION pg_stat_statements`. Dropping it loses
-only the collected statistics, never application data.
+Apply the same tracking fix (remove the relevant `schema_migrations` entry or
+reset the database) when rolling back `005` before reapplying, or drop and
+reinstall it explicitly. `005` rolls back with `DROP EXTENSION pg_stat_statements`.
+Dropping it loses only the collected statistics, never application data.
+
+A successful `SELECT count(*)` alone does not prove configuration propagation: it also
+succeeds when the blocker session was never started. Before diagnosing a lock-timeout
+failure, start the holder session explicitly, verify it holds the lock (for example
+via `pg_locks`), and inspect `SHOW lock_timeout` / `SHOW statement_timeout` on the
+reader session.
 
 ## Caveats
 

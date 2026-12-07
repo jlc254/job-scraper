@@ -173,6 +173,11 @@ def test_hidden_statuses_dropped(status):
     assert dropped(application_status=status) == {"hidden_status": 1}
 
 
+@pytest.mark.parametrize("status", ["Archived", "new", "Foo", "applied"])
+def test_unknown_application_status_dropped(status):
+    assert dropped(application_status=status) == {"unknown_status": 1}
+
+
 def test_weak_jobs_are_published():
     assert one(match_tier="weak")["match_tier"] == "weak"
 

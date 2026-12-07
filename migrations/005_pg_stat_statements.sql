@@ -6,6 +6,6 @@
 -- Run as the project owner role on the DIRECT (non-pooled) connection string.
 -- Idempotent: safe to rerun.
 
-CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public;
 
 INSERT INTO schema_migrations (version) VALUES ('005_pg_stat_statements') ON CONFLICT DO NOTHING;
