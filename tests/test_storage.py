@@ -11,6 +11,7 @@ from jobscraper.storage.google_sheets import GoogleSheetsStorage, col_letter
 from jobscraper.storage.rows import JOBS_HEADERS, job_to_row
 from jobscraper.storage.sqlite import SQLiteStorage
 from jobscraper.utils.errors import StorageError
+from jobscraper.utils.retry import DEFAULT_ATTEMPTS
 from tests.helpers import T0, FakeAPIError, later, make_job
 
 
@@ -281,6 +282,15 @@ def test_update_is_retried_on_a_transient_error():
     assert ws.batch_calls == 2
 
 
+def test_update_read_failures_use_a_single_retry_budget():
+    ws = FakeWorksheet([["job_id", "salary"], ["job-a", ""]])
+    ws.read_errors = [FakeAPIError(503)] * DEFAULT_ATTEMPTS
+    store = GoogleSheetsStorage(ws)
+    with pytest.raises(StorageError, match="HTTP 503"):
+        store.update_jobs([JobUpdate(job_id="job-a", fields={"salary": "100k"})])
+    assert ws.read_calls == DEFAULT_ATTEMPTS  # one read per outer attempt, not nested 4x4
+
+
 def test_update_re_resolves_rows_when_a_retry_follows_a_reorder():
     ws = FakeWorksheet([["job_id", "salary"], ["job-a", ""], ["job-b", ""]])
     ws.batch_errors = [FakeAPIError(429)]
@@ -311,6 +321,24 @@ def test_delete_retries_429_but_not_5xx():
     with pytest.raises(StorageError, match=r"delete failed.*HTTP 500"):
         store2.delete_rows("jobs", "job_id", {"a"})
     assert ws2.spreadsheet.calls == 1
+
+
+def test_delete_read_is_retried_on_a_transient_error():
+    ws = FakeWorksheet([["job_id"], ["a"]])
+    ws.read_errors = [FakeAPIError(503)]
+    store = GoogleSheetsStorage(ws)
+    assert store.delete_rows("jobs", "job_id", {"a"}) == 1
+    assert ws.read_calls == 2 and ws.spreadsheet.calls == 1
+
+
+def test_delete_read_failures_use_a_single_retry_budget():
+    ws = FakeWorksheet([["job_id"], ["a"]])
+    ws.read_errors = [FakeAPIError(503)] * DEFAULT_ATTEMPTS
+    store = GoogleSheetsStorage(ws)
+    with pytest.raises(StorageError, match="HTTP 503"):
+        store.delete_rows("jobs", "job_id", {"a"})
+    assert ws.read_calls == DEFAULT_ATTEMPTS
+    assert ws.spreadsheet.calls == 0
 
 
 def test_delete_re_resolves_rows_when_a_retry_follows_a_reorder():

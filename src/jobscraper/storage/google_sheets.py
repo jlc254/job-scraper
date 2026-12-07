@@ -181,8 +181,10 @@ class GoogleSheetsStorage(Storage):
 
     # -- reading ------------------------------------------------------------
 
-    def _read(self) -> tuple[list[str], list[list[str]]]:
-        values = _run("read jobs", self._jobs.get_all_values)
+    def _read(self, *, retry: bool = True) -> tuple[list[str], list[list[str]]]:
+        values = (
+            _run("read jobs", self._jobs.get_all_values) if retry else self._jobs.get_all_values()
+        )
         if not values:
             return [], []
         return [h.strip() for h in values[0]], values[1:]
@@ -253,7 +255,8 @@ class GoogleSheetsStorage(Storage):
 
         def write() -> None:
             # Row positions are resolved per attempt: a retry may follow a user re-sort.
-            headers, rows = self._read()
+            # Read shares this attempt's budget so a transient read failure is not retried twice.
+            headers, rows = self._read(retry=False)
             id_col = headers.index("job_id") if "job_id" in headers else -1
             row_numbers = {
                 cells[id_col]: offset + 2
@@ -433,10 +436,13 @@ class GoogleSheetsStorage(Storage):
                 matrix = [list(table.headers)] + [
                     [sheet_value(cell) for cell in row] for row in table.rows
                 ]
-                if table.name not in needs_format:
-                    previous_header = [] if created else [h.strip() for h in ws.row_values(1)]
+                if created:
+                    # A recreated tab lost its formats, even if an earlier pass formatted it.
+                    needs_format[table.name] = True
+                elif table.name not in needs_format:
+                    previous_header = [h.strip() for h in ws.row_values(1)]
                     # Formats persist, so a matching layout is left alone on later refreshes.
-                    needs_format[table.name] = created or previous_header != table.headers
+                    needs_format[table.name] = previous_header != table.headers
                 ws.resize(
                     rows=max(len(matrix), 2), cols=len(table.headers)
                 )  # also drops leftover rows

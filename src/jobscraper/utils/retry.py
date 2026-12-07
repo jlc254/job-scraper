@@ -90,27 +90,42 @@ def is_retryable(
     # gspread raises a bare PermissionError (itself an OSError) for a permanent 403.
     if isinstance(exc, PermissionError):
         return False
+    # A StorageError already carries our operation context; retrying it would restart
+    # a budget that an inner call has already spent.
+    from jobscraper.utils.errors import StorageError
+
+    if isinstance(exc, StorageError):
+        return False
     status = http_status(exc)
-    if status is None:
+    cause = _cause(exc)
+    if status is None and cause is not None:
         # A wrapper may hide the APIError that carries the real status.
-        cause = _cause(exc)
-        status = http_status(cause) if cause is not None else None
+        status = http_status(cause)
+    non_idempotent = bool(getattr(exc, "non_idempotent", False))
+    if not non_idempotent and cause is not None:
+        non_idempotent = bool(getattr(cause, "non_idempotent", False))
     if status is not None:
+        if non_idempotent and status != 429:
+            return False
         return status in retry_statuses
+    if non_idempotent:
+        return False
     return retry_transport and _is_transport_error(exc)
 
 
 def _retry_after(exc: BaseException) -> float | None:
     headers = getattr(getattr(exc, "response", None), "headers", None)
-    if not isinstance(headers, Mapping):
-        return None
-    value = headers.get("retry-after")
+    value = headers.get("retry-after") if isinstance(headers, Mapping) else None
     if value is None:
+        cause = _cause(exc)
+        if cause is not None:
+            return _retry_after(cause)
         return None
     try:
         return min(max(float(value), 0.0), MAX_RETRY_AFTER_S)
     except (TypeError, ValueError):
-        return None
+        cause = _cause(exc)
+        return _retry_after(cause) if cause is not None else None
 
 
 def _delay(attempt: int, exc: BaseException, rng: random.Random) -> float:
@@ -192,9 +207,19 @@ def describe_sheets_error(exc: BaseException) -> str:
         # gspread wraps a permanent 403 in a bare PermissionError; the detail is the cause.
         cause = _cause(exc)
         if cause is not None:
-            return _clip(
-                f"{type(exc).__name__} from {describe_sheets_error(cause)}", MAX_DESCRIPTION_CHARS
-            )
+            cause_desc = describe_sheets_error(cause)
+            body = _clip(str(exc), MAX_DESCRIPTION_CHARS)
+            if not body:
+                return _clip(f"{type(exc).__name__} from {cause_desc}", MAX_DESCRIPTION_CHARS)
+            if cause_desc in body or body in cause_desc:
+                return body
+            cause_status = http_status(cause)
+            cause_reasons = _error_reasons(getattr(cause, "error", None))
+            if (cause_status is not None and f"HTTP {cause_status}" in body) or any(
+                reason in body for reason in cause_reasons
+            ):
+                return body
+            return _clip(f"{body}: {cause_desc}", MAX_DESCRIPTION_CHARS)
     parts = [f"HTTP {status}"] if status is not None else []
     parts.extend(reasons)
     tag = type(exc).__name__

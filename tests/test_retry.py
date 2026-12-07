@@ -6,6 +6,7 @@ import random
 
 import pytest
 
+from jobscraper.utils.errors import StorageError
 from jobscraper.utils.retry import (
     DEFAULT_ATTEMPTS,
     MAX_DESCRIPTION_CHARS,
@@ -35,6 +36,32 @@ def test_description_follows_the_chained_api_error():
     except PermissionError as exc:
         text = describe_sheets_error(exc)
     assert "HTTP 403" in text and "PERMISSION_DENIED" in text
+
+
+def test_description_keeps_the_wrapper_operation_text():
+    cause = FakeAPIError(503, "backend unavailable", status="UNAVAILABLE")
+    try:
+        try:
+            raise cause
+        except FakeAPIError as inner:
+            raise StorageError("update failed") from inner
+    except StorageError as exc:
+        text = describe_sheets_error(exc)
+    assert text.startswith("update failed")
+    assert "HTTP 503" in text and "UNAVAILABLE" in text
+
+
+def test_description_does_not_repeat_a_cause_it_already_contains():
+    cause = FakeAPIError(503, "backend unavailable", status="UNAVAILABLE")
+    try:
+        try:
+            raise cause
+        except FakeAPIError as inner:
+            raise StorageError(f"update failed: {describe_sheets_error(inner)}") from inner
+    except StorageError as exc:
+        text = describe_sheets_error(exc)
+    assert text.startswith("update failed")
+    assert text.count("HTTP 503") == 1
 
 
 def test_http_status_prefers_a_real_response_status_over_the_fallback_code():
@@ -174,6 +201,50 @@ def test_rate_limit_only_retries_429():
     assert len(sleeps) == 1
 
 
+def test_a_non_idempotent_write_only_replays_a_clean_429():
+    class WriteFailed(Exception):
+        non_idempotent = True
+
+    def wrap(cause: BaseException) -> BaseException:
+        try:
+            raise cause
+        except BaseException as exc:
+            try:
+                raise WriteFailed from exc
+            except WriteFailed as wrapped:
+                return wrapped
+
+    assert is_retryable(wrap(FakeAPIError(429)))
+    assert not is_retryable(wrap(FakeAPIError(500)))
+    assert not is_retryable(wrap(ConnectionResetError("reset")))
+
+
+def test_an_exhausted_inner_retry_is_not_retried_again():
+    # A nested read has already spent its budget; the outer call must not restart it.
+    try:
+        raise FakeAPIError(429)
+    except FakeAPIError as inner:
+        try:
+            raise StorageError("read jobs failed") from inner
+        except StorageError as wrapped:
+            assert not is_retryable(wrapped)
+
+
+def test_a_wrapped_storage_error_does_not_restart_the_outer_budget():
+    calls: list[int] = []
+
+    def op() -> None:
+        calls.append(1)
+        try:
+            raise FakeAPIError(429)
+        except FakeAPIError as inner:
+            raise StorageError("read jobs failed") from inner
+
+    with pytest.raises(StorageError):
+        call_with_retry("update", op, sleep=lambda _: None)
+    assert calls == [1]
+
+
 def test_retry_after_is_honoured_and_capped():
     calls: list[int] = []
     sleeps: list[float] = []
@@ -186,6 +257,23 @@ def test_retry_after_is_honoured_and_capped():
 
     assert call_with_retry("read", op, sleep=sleeps.append) == "ok"
     assert sleeps == [MAX_RETRY_AFTER_S]
+
+
+def test_retry_after_is_read_through_a_wrapped_cause():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            try:
+                raise FakeAPIError(429, retry_after="30")
+            except FakeAPIError as cause:
+                raise RuntimeError("wrapped") from cause
+        return "ok"
+
+    assert call_with_retry("read", op, sleep=sleeps.append) == "ok"
+    assert sleeps == [30.0]
 
 
 def test_total_sleep_is_capped():

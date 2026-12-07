@@ -395,6 +395,34 @@ def test_a_retried_rewrite_still_formats_a_tab_created_in_the_failed_attempt() -
     )  # the replay did not mistake a written header for a format
 
 
+class TabVanishesBeforeRetryBook(FakeBook):
+    """Dash_Jobs is formatted on the first pass, then deleted before the replay."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.passes = 0
+
+    def worksheets(self) -> list[FakeWorksheet]:
+        self.passes += 1
+        if self.passes == 2:  # the replay after the failed pass
+            self.sheets = [ws for ws in self.sheets if ws.title != "Dash_Jobs"]
+        return super().worksheets()
+
+    def add_worksheet(self, title: str, rows: int, cols: int) -> FakeWorksheet:
+        ws = super().add_worksheet(title, rows, cols)
+        if title == "Dash_Meta":  # fail late, after Dash_Jobs was already formatted
+            ws.update_errors.append(FakeAPIError(503))
+        return ws
+
+
+def test_a_tab_recreated_by_a_retry_is_formatted_again() -> None:
+    book = TabVanishesBeforeRetryBook()
+    storage = GoogleSheetsStorage(FakeWorksheet(title="Jobs"), book=book)
+    storage.write_dashboard(list(build([job_row()]).values()))
+    jobs = tab(book, "Dash_Jobs")
+    assert jobs.spreadsheet.other_requests  # the recreated tab must be formatted again
+
+
 def test_a_refresh_replaces_everything_and_does_not_reformat_an_unchanged_layout() -> None:
     storage, book = sheets()
     storage.write_dashboard(
