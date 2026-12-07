@@ -183,8 +183,9 @@ checkout does not have.
       60 s, raise `jobs_publisher.statement_timeout` to `300s`. If `006` has
       already been applied, make the change in a new migration rather than
       editing the applied file.
-- [ ] Apply the same chain to `main`, outside the 03:07 and 13:07 UTC publish
-      windows.
+- [ ] Apply the same chain to the branch production actually reads
+      (`drill/2026-11-02` as of 2026-12-07), outside the 03:07 and 13:07 UTC
+      publish windows; then to `main` when production is moved back.
 
 ## Rollback
 

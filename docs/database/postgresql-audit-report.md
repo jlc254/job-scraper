@@ -658,4 +658,23 @@ Run these after each remediation. All are read-only unless noted.
 | Long-term planner behavior | Data volume is too small to be representative | PERF-01 revisit at > 50 k rows |
 | Neon MCP connection identity | **Resolved 2026-11-02** — the audit connection marks itself with `bool_or(pid = pg_backend_pid())`, so it can no longer be mistaken for an application session | Keep including `is_sampler` in every `pg_stat_activity` sample |
 
+### Branch and endpoint re-check — 2026-12-07
+
+Read-only verification through the Neon and Vercel APIs; no schema or data was
+written.
+
+| Fact | Evidence |
+| --- | --- |
+| Vercel production `DATABASE_URL` | `jobs_reader` on `ep-ancient-waterfall-b55wkxu3-pooler…` — the `drill/2026-11-02` branch |
+| GitHub publish/dump secret | `drill/2026-11-02`, confirmed by a live `jobs_publisher` login |
+| `main` | 169 jobs, newest publish `2026-11-02T10:54:14Z`; still stale |
+| `drill/2026-11-02` | 185 jobs, newest publish `2026-12-07T13:04:57Z` |
+| Live schema on all three branches | `001`–`004` only; no `pg_stat_statements`; both application roles have `rolconfig = null` |
+| `007` pre-check | 0 rows with a score outside 0–100, 0 with a status outside the allowlist, 0 nulls — no cleanup needed |
+
+The 2026-11-02 finding that production is bound to the drill branch still
+holds. What changed is only the local `.env`: both local publisher links were
+stale (one endpoint deleted, one password rotated) and were repointed to the
+live drill and main endpoints.
+
 **Audit integrity note:** No `INSERT`, `UPDATE`, `DELETE`, `DROP`, `TRUNCATE`, or `ALTER` was executed against schema or data, and no application code, role, or row was modified. Three **control-plane** changes were made during Wave 0 recovery verification and are recorded above: snapshot `drill-pitr-2026-11-02` created, branch `drill/2026-11-02` created and renamed, and the production read-write endpoint reassigned by the restore's `finalize` default. No secret value, connection string, password, or real user data appears in this report.
