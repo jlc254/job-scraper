@@ -19,6 +19,7 @@ ignore = ["S101", "E501"]  # the formatter owns line length
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S"]
 "src/jobscraper/utils/http.py" = ["S311"]  # random is only used for retry jitter
+"src/jobscraper/utils/retry.py" = ["S311"]  # random is only used for retry jitter
 "scripts/**" = ["S603", "S607"]
 
 [tool.mypy]

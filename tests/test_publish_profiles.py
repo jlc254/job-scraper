@@ -12,6 +12,7 @@ import pytest
 
 from jobscraper.publish import COLUMNS, PublishSettings, build_rows
 from jobscraper.publish_cli import EXIT_NEON, run_publish
+from jobscraper.utils.errors import StorageError
 
 NOW = datetime(2026, 10, 16, 9, tzinfo=UTC)
 
@@ -254,15 +255,38 @@ def test_unreadable_sheet_never_prunes(neon):
     def broken():
         raise RuntimeError("down")
 
+    lines: list[str] = []
     code = run_publish(
         loaders={"support": lambda: [row(1)], "community": broken},
         dsn="x",
         settings=PublishSettings(),
         now=NOW,
-        out=lambda _: None,
+        out=lines.append,
         prune_keep=["support", "community"],
     )
     assert code == 3 and neon["pruned"] is None
+    output = "\n".join(lines)
+    assert "RuntimeError" in output and "down" in output
+
+
+def test_sheet_failure_shows_the_storage_cause(neon):
+    def broken():
+        raise StorageError(
+            "read jobs failed: APIError (HTTP 429 RESOURCE_EXHAUSTED): quota exceeded"
+        )
+
+    lines: list[str] = []
+    code = run_publish(
+        loaders={"community": broken},
+        dsn="x",
+        settings=PublishSettings(),
+        now=NOW,
+        out=lines.append,
+        prune_keep=["community"],
+    )
+    assert code == 3 and neon["pruned"] is None
+    output = "\n".join(lines)
+    assert "RESOURCE_EXHAUSTED" in output and "quota exceeded" in output
 
 
 def test_partial_publish_never_prunes_but_full_publish_does(neon):

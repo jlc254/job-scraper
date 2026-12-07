@@ -34,6 +34,12 @@ def sleeper() -> Sleeper:
     return Sleeper()
 
 
+@pytest.fixture(autouse=True)
+def _fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retries are still exercised, but tests must not wait out the real backoff."""
+    monkeypatch.setattr("jobscraper.utils.retry._sleep", lambda _seconds: None)
+
+
 @pytest.fixture
 def make_client(sleeper: Sleeper) -> Callable[..., HttpClient]:
     def factory(hosts: set[str], resolver: Callable[[str], list[str]] | None = None) -> HttpClient:
