@@ -669,7 +669,7 @@ written.
 | GitHub publish/dump secret | `drill/2026-11-02`, confirmed by a live `jobs_publisher` login |
 | `main` | 169 jobs, newest publish `2026-11-02T10:54:14Z`; still stale |
 | `drill/2026-11-02` | 185 jobs, newest publish `2026-12-07T13:04:57Z` |
-| Live schema on all three branches | `001`–`004` only; no `pg_stat_statements`; both application roles have `rolconfig = null` |
+| Live schema on all three branches (`main`, `drill/2026-11-02`, `preview/db/w4-schema-hardening`) | `001`–`004` only; no `pg_stat_statements`; both application roles have `rolconfig = null` |
 | `007` pre-check | 0 rows with a score outside 0–100, 0 with a status outside the allowlist, 0 nulls — no cleanup needed |
 
 The 2026-11-02 finding that production is bound to the drill branch still

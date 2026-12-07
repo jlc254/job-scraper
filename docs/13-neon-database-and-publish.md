@@ -139,7 +139,7 @@ INSERT INTO schema_migrations (version) VALUES ('001_init') ON CONFLICT DO NOTHI
 ```
 Notes:
 - The generated column contains only immutable expressions, so Postgres accepts it. Skills are deliberately excluded from it, because `array_to_string` is not immutable. Skill filters use `skills_matched && ARRAY[...]` against the GIN index.
-- `application_status` has no CHECK constraint, because the Sheet dropdown can be bypassed. Unknown values are shown as written.
+- `application_status` is constrained to the allowlist `New, Saved, Applied, Interview, Offer, Rejected, Ignored` (see `migrations/007_integrity_constraints.sql`). Recognized case variants are normalized to the canonical value at publish time; unknown/custom values are dropped and counted as `unknown_status` rather than aborting the publish. Unknown values that reach Neon through other paths raise `jobs_application_status_allowed`.
 - There is no foreign key and no tracking table. Neon holds nothing the user edits.
 ### `migrations/002_roles.sql`
 Create the two roles in the Neon console or CLI first (Neon issues their passwords), then run:
@@ -173,8 +173,7 @@ API and with live role logins — hostnames only, no passwords.
 | Vercel production (direct) | `DATABASE_URL_UNPOOLED` (production) | `drill/2026-11-02` | `ep-ancient-waterfall-b55wkxu3.c-7.us-east-2.aws.neon.tech` | `jobs_reader`, direct |
 | GitHub publish + weekly dump | `NEON_DATABASE_URL_PUBLISHER` | `drill/2026-11-02` | `ep-ancient-waterfall-b55wkxu3.c-7.us-east-2.aws.neon.tech` | `jobs_publisher`, direct |
 | Migrations | `NEON_DATABASE_URL` | `main` (target) | `ep-lingering-dawn-b57024s9.c-7.us-east-2.aws.neon.tech` | `neondb_owner`, direct |
-| Vercel preview for this branch | `DATABASE_URL` / `DATABASE_URL_UNPOOLED` (preview, branch `db/w4-schema-hardening`) | `preview/db/w4-schema-hardening` | `ep-plain-sun-b5nu3cuh[-pooler].c-7.us-east-2.aws.neon.tech` | `neondb_owner`, pooled + direct |
-| Vercel development | `DATABASE_URL` / `DATABASE_URL_UNPOOLED` (development) | `main` | `ep-lingering-dawn-b57024s9[-pooler].c-7.us-east-2.aws.neon.tech` | `neondb_owner`, pooled + direct |
+| Vercel development | `DATABASE_URL` / `DATABASE_URL_UNPOOLED` (development) | `main` | `ep-lingering-dawn-b57024s9[-pooler].c-7.us-east-2.aws.neon.tech` | `jobs_reader`, pooled + direct |
 
 - The production and preview hosts were read from the Vercel project API; the
   publish host was confirmed by logging in as `jobs_publisher` and reading
@@ -183,12 +182,19 @@ API and with live role logins — hostnames only, no passwords.
   is copied over and verified. See [restore-drill.md](database/restore-drill.md).
 - The Vercel **development** variables used to name `ep-quiet-dust-b5ew9agb`,
   which is no longer in the Neon project, so `vercel dev` could not connect.
-  Both were repointed to `main` as `neondb_owner` on 2026-12-07 and the pooled
+  Both were repointed to `main` as `jobs_reader` on 2026-12-07 and the pooled
   and direct connections were verified by a live login (169 jobs). Development
-  only; production is untouched.
+  only; production is untouched. Owner credentials for migrations live only in
+  the separate `NEON_DATABASE_URL` variable.
+- Preview deployments no longer carry static, branch-pinned `DATABASE_URL` /
+  `DATABASE_URL_UNPOOLED` values; the Neon integration injects each deployment's
+  own branch URL, bound to `jobs_reader` (pooled + direct). `neondb_owner` is
+  reserved for migrations via `NEON_DATABASE_URL`.
 - Vercel production also carries a sensitive `NEON_DATABASE_URL_PUBLISHER`.
   Its value is not readable through the API; the GitHub secret is the one the
-  workflows use, so treat the Vercel copy as unused until proven otherwise.
+  workflows use. Remove the Vercel copy and rotate the credential if production
+  could have read it, since it grants publisher DML; treat the GitHub secret as
+  the only source.
 - A local `.env` that still names `ep-jolly-night-b5ljy0rn` or
   `ep-lively-rice-b5hh2zim` is stale: both endpoints are gone, and the old
   `main` line also carried a rotated password. Local links were repointed on
@@ -229,7 +235,7 @@ A Sheet row is published only if all hold. Thresholds live in `config/settings.y
 | `first_seen` within the last N days, **or** status in `keep_statuses` | `max_age_days: 30`, `keep_statuses: [Applied, Interview, Offer]` |
 | Weak tier | **Published**, so the dashboard can show it on request. The dashboard hides weak by default (doc 14) |
  
-Dropped rows are counted by reason and printed, for example `Published 21, dropped 11 (8 too old, 2 expired, 1 no url)`.
+Dropped rows are counted by reason and printed, for example `Published 21, dropped 11 (8 too old, 2 expired, 1 no url)`. Statuses are matched case-insensitively for `hide_statuses`/`keep_statuses`; a recognized variant (e.g. `saved`) is normalized to its canonical value, and any status outside the allowlist is reported as `unknown_status`.
  
 ### Refresh transaction
 ```sql

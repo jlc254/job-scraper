@@ -183,9 +183,11 @@ Done on 2026-12-07:
 
 Still to do:
 
-- [ ] Apply the same chain to the branch production actually reads
-      (`drill/2026-11-02` as of 2026-12-07), outside the 03:07 and 13:07 UTC
-      publish windows.
+- [ ] Set `NEON_DATABASE_URL` to the **owner** direct connection for the branch
+      production actually reads (`drill/2026-11-02` as of 2026-12-07) before
+      applying — the documented `NEON_DATABASE_URL` host points at `main`, so
+      applying as configured leaves production unmigrated. Restore it to `main`
+      afterwards. Apply outside the 03:07 and 13:07 UTC publish windows.
 - [ ] Load the dashboard against that branch with search and filters, then run
       the reader query above. Record the **max_ms** and the query in this file,
       replacing the local 32.0 ms figure if it is larger.

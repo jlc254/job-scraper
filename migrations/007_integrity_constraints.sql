@@ -16,6 +16,21 @@ ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_match_score_range;
 ALTER TABLE jobs ADD CONSTRAINT jobs_match_score_range
   CHECK (match_score IS NULL OR (match_score >= 0 AND match_score <= 100));
 
+-- Normalize recognized case variants of the canonical statuses before enforcing
+-- the CHECK, so rows such as 'saved' are accepted as 'Saved' instead of failing.
+UPDATE jobs
+SET application_status = CASE lower(application_status)
+  WHEN 'new' THEN 'New'
+  WHEN 'saved' THEN 'Saved'
+  WHEN 'applied' THEN 'Applied'
+  WHEN 'interview' THEN 'Interview'
+  WHEN 'offer' THEN 'Offer'
+  WHEN 'rejected' THEN 'Rejected'
+  WHEN 'ignored' THEN 'Ignored'
+END
+WHERE lower(application_status) IN ('new','saved','applied','interview','offer','rejected','ignored')
+  AND application_status NOT IN ('New','Saved','Applied','Interview','Offer','Rejected','Ignored');
+
 ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_application_status_allowed;
 ALTER TABLE jobs ADD CONSTRAINT jobs_application_status_allowed
   CHECK (application_status IN ('New', 'Saved', 'Applied', 'Interview', 'Offer', 'Rejected', 'Ignored'));
