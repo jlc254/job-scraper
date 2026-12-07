@@ -15,8 +15,15 @@ from pathlib import Path
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
+from psycopg.types.json import Jsonb  # noqa: E402
 
-from jobscraper.publish import COLUMNS, PublishSettings, build_rows  # noqa: E402
+from jobscraper.publish import (  # noqa: E402
+    COLUMNS,
+    GuardError,
+    PublishSettings,
+    build_rows,
+    check_guard,
+)
 from jobscraper.storage.neon import NeonError, NeonPublisher, StaleRunError  # noqa: E402
 from tests.test_publish import make_row  # noqa: E402
 
@@ -25,6 +32,9 @@ pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL not set")
 
 MIGRATION = Path(__file__).resolve().parents[1] / "migrations" / "001_init.sql"
 MIGRATION_PROFILE = Path(__file__).resolve().parents[1] / "migrations" / "003_profile.sql"
+MIGRATION_CONSTRAINTS = (
+    Path(__file__).resolve().parents[1] / "migrations" / "007_integrity_constraints.sql"
+)
 SETTINGS = PublishSettings()
 RUN1 = datetime.now(UTC).replace(microsecond=0)
 
@@ -35,6 +45,7 @@ def fresh_schema():
         conn.execute("DROP TABLE IF EXISTS jobs, publish_meta, schema_migrations CASCADE")
         conn.execute(MIGRATION.read_text())
         conn.execute(MIGRATION_PROFILE.read_text())
+        conn.execute(MIGRATION_CONSTRAINTS.read_text())
     yield
 
 
@@ -227,3 +238,70 @@ def test_an_older_run_is_refused_after_a_newer_publish_commits():
     with psycopg.connect(DSN) as conn:
         ids = [r[0] for r in conn.execute("SELECT job_id FROM jobs")]
     assert ids == ["new"]
+
+
+# --- integrity constraints (007) -------------------------------------------------------
+
+
+def _insert(job: dict) -> None:
+    columns = ", ".join(COLUMNS)
+    placeholders = ", ".join(f"%({column})s" for column in COLUMNS)
+    values = {
+        column: Jsonb(job[column]) if isinstance(job[column], dict) else job[column]
+        for column in COLUMNS
+    }
+    with psycopg.connect(DSN) as conn:
+        conn.execute(f"INSERT INTO jobs ({columns}) VALUES ({placeholders})", values)
+
+
+def insert(job: dict) -> None:
+    """Insert one built row directly, bypassing the publish path."""
+    _insert(job)
+
+
+def rejects(job: dict) -> None:
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _insert(job)
+
+
+def test_score_above_100_is_rejected():
+    job = rows("score", now=RUN1).rows[0]
+    job["match_score"] = 101
+    rejects(job)
+
+
+def test_score_100_and_null_are_accepted():
+    high = rows("high", now=RUN1).rows[0]
+    high["match_score"] = 100
+    unscored = rows("unscored", now=RUN1).rows[0]
+    unscored["match_score"] = None
+    insert(high)
+    insert(unscored)
+    assert count() == 2
+
+
+def test_unknown_status_is_rejected():
+    job = rows("status", now=RUN1).rows[0]
+    job["application_status"] = "new"
+    rejects(job)
+
+
+def test_documented_statuses_are_accepted():
+    for status in ("New", "Saved", "Applied", "Interview", "Offer", "Rejected", "Ignored"):
+        job = rows(f"status-{status}", now=RUN1).rows[0]
+        job["application_status"] = status
+        insert(job)
+    assert count() == 7
+
+
+def test_guard_refuses_an_empty_plan_over_a_healthy_copy():
+    seeded = rows(*[f"job-{index}" for index in range(12)], now=RUN1)
+    with NeonPublisher(DSN) as pub:
+        pub.replace_jobs(
+            COLUMNS, seeded.rows, profile="support", run_start=RUN1, sheet_rows=len(seeded.rows)
+        )
+        state = pub.publish_baseline("support", SETTINGS)
+
+    empty = build_rows([], SETTINGS, RUN1, "support")
+    with pytest.raises(GuardError):
+        check_guard(len(empty.rows), expected=state.expected, live=state.live, settings=SETTINGS)
