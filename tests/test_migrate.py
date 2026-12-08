@@ -388,7 +388,7 @@ def applied(conn: psycopg.Connection) -> list[tuple[str, bool]]:
 @requires_db
 def test_applies_from_zero_then_is_a_no_op(runner: Path, capsys) -> None:
     assert migrate.main([]) == 0
-    assert "applied 004_persona_rename" in capsys.readouterr().out
+    assert "applied 007_integrity_constraints" in capsys.readouterr().out
 
     with psycopg.connect(DSN) as conn:
         assert conn.execute("SELECT to_regclass('public.jobs')").fetchone()[0] == "jobs"
@@ -397,7 +397,24 @@ def test_applies_from_zero_then_is_a_no_op(runner: Path, capsys) -> None:
             ("002_roles", True),
             ("003_profile", True),
             ("004_persona_rename", True),
+            ("005_pg_stat_statements", True),
+            ("006_role_timeouts", True),
+            ("007_integrity_constraints", True),
         ]
+        assert conn.execute(
+            "SELECT extname FROM pg_extension WHERE extname = 'pg_stat_statements'"
+        ).fetchone() == ("pg_stat_statements",)
+        settings = dict(
+            conn.execute(
+                "SELECT rolname, rolconfig FROM pg_roles WHERE rolname LIKE 'jobs_%'"
+            ).fetchall()
+        )
+    assert {
+        "statement_timeout=15s",
+        "lock_timeout=3s",
+        "idle_in_transaction_session_timeout=60s",
+    } <= set(settings["jobs_reader"])
+    assert {"statement_timeout=120s", "lock_timeout=10s"} <= set(settings["jobs_publisher"])
 
     assert migrate.main([]) == 0
     assert "nothing to apply" in capsys.readouterr().out
@@ -408,7 +425,7 @@ def test_dry_run_reports_without_touching_the_database(runner: Path, capsys) -> 
     assert migrate.main(["--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "would apply 001_init" in out
-    assert "would apply 004_persona_rename" in out
+    assert "would apply 007_integrity_constraints" in out
 
     with psycopg.connect(DSN) as conn:
         assert conn.execute("SELECT to_regclass('public.schema_migrations')").fetchone()[0] is None
@@ -449,7 +466,7 @@ def test_backfills_checksums_for_a_legacy_schema(runner: Path, capsys) -> None:
     assert migrate.main([]) == 0
     out = capsys.readouterr().out
     assert "backfilled checksum for 001_init" in out
-    assert "applied 004_persona_rename" in out
+    assert "applied 007_integrity_constraints" in out
 
     with psycopg.connect(DSN) as conn:
         assert applied(conn) == [
@@ -457,6 +474,9 @@ def test_backfills_checksums_for_a_legacy_schema(runner: Path, capsys) -> None:
             ("002_roles", True),
             ("003_profile", True),
             ("004_persona_rename", True),
+            ("005_pg_stat_statements", True),
+            ("006_role_timeouts", True),
+            ("007_integrity_constraints", True),
         ]
 
 
@@ -469,7 +489,7 @@ def test_to_stops_before_later_migrations(runner: Path, capsys) -> None:
         assert [version for version, _has in applied(conn)] == ["001_init"]
 
     assert migrate.main([]) == 0
-    assert "applied 004_persona_rename" in capsys.readouterr().out
+    assert "applied 007_integrity_constraints" in capsys.readouterr().out
 
 
 @requires_db

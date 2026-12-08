@@ -1,3 +1,21 @@
+-- Name: pg_stat_statements; Type: EXTENSION; Schema: -; Owner: -
+--
+
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public;
+
+
+--
+-- Name: EXTENSION pg_stat_statements; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON EXTENSION pg_stat_statements IS 'track planning and execution statistics of all SQL statements executed';
+
+
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
 -- Name: jobs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -31,7 +49,9 @@ CREATE TABLE public.jobs (
     published_at timestamp with time zone NOT NULL,
     search tsvector GENERATED ALWAYS AS (to_tsvector('english'::regconfig, ((((title || ' '::text) || company) || ' '::text) || description_excerpt))) STORED,
     profile text NOT NULL,
+    CONSTRAINT jobs_application_status_allowed CHECK ((application_status = ANY (ARRAY['New'::text, 'Saved'::text, 'Applied'::text, 'Interview'::text, 'Offer'::text, 'Rejected'::text, 'Ignored'::text]))),
     CONSTRAINT jobs_job_url_check CHECK ((job_url ~* '^https?://'::text)),
+    CONSTRAINT jobs_match_score_range CHECK (((match_score IS NULL) OR ((match_score >= (0)::numeric) AND (match_score <= (100)::numeric)))),
     CONSTRAINT jobs_match_tier_check CHECK ((match_tier = ANY (ARRAY['top'::text, 'strong'::text, 'potential'::text, 'weak'::text, 'unscored'::text]))),
     CONSTRAINT jobs_profile_format CHECK ((profile ~ '^[a-z][a-z0-9_]{0,23}$'::text))
 );
