@@ -4,7 +4,7 @@
 have never been used") and item 9/10 of section G of
 [`postgresql-audit-report.md`](postgresql-audit-report.md).
 
-**Captured:** 2026-12-09 against production `main` (`br-green-butterfly-b5opvq53`),
+**Captured:** 2026-12-09 against target `main` (`br-green-butterfly-b5opvq53`) (production still bound to `drill/2026-11-02` until teardown; see [`recovery.md`](recovery.md) §2.3),
 PostgreSQL **18.7**, `jobs` = **169 rows** (`520 kB` heap, `544 kB` GIN index). No
 row content is reproduced here — plans only.
 
@@ -103,8 +103,10 @@ The planner chooses a sequential scan over `jobs_search_idx` here. That is **not
 defect at 169 rows: the table is one heap page-set of 520 kB and the whole profile
 fits in cache, so the seq scan (0.49 ms) beats reading the GIN index and then the heap
 for 34 matches. The GIN index is retained — it is the only access path that survives
-growth, and `idx_scan = 2` shows the planner does use it when the predicate is
-selective enough.
+growth. The cumulative `idx_scan = 2` on `jobs_search_idx` cannot by itself prove
+that the selective full-text query shown here used the GIN index; this capture's
+plan uses a sequential scan. Confirm GIN usage separately (reset `pg_stat_statements`
+or capture statistics around a selective-query test) before attributing the counter.
 
 ## 4. Deadline sort (the other sort allowlist entry)
 

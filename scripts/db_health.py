@@ -28,7 +28,7 @@ from urllib.parse import quote
 import psycopg
 
 MB = 1024 * 1024
-GB = 1024 * MB
+GB = 1_000_000_000  # Neon reports data_transfer_bytes in decimal GB.
 NEON_API_BASE = "https://console.neon.tech/api/v2"
 WARN_PCT = 70
 CRITICAL_PCT = 90
@@ -145,6 +145,8 @@ def _branch_count(api_key: str, project_id: str, api_base: str) -> int:
         )
         with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310
             payload = json.loads(response.read().decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("unexpected branches payload")
         branches = payload.get("branches")
         if not isinstance(branches, list):
             raise ValueError("unexpected branches payload")
@@ -171,13 +173,17 @@ def _project_usage(api_key: str, project_id: str, api_base: str) -> tuple[float,
     )
     with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310
         payload = json.loads(response.read().decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("unexpected project payload")
     project = payload.get("project")
     if not isinstance(project, dict):
         raise ValueError("unexpected project payload")
     seconds = project.get("compute_time_seconds")
     if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
         raise ValueError("project payload is missing compute_time_seconds")
-    transfer = project.get("data_transfer_bytes", 0)
+    if "data_transfer_bytes" not in project:
+        raise ValueError("project payload is missing data_transfer_bytes")
+    transfer = project["data_transfer_bytes"]
     if not isinstance(transfer, (int, float)) or isinstance(transfer, bool):
         raise ValueError("project payload has a non-numeric data_transfer_bytes")
     return float(seconds) / 3600, int(transfer)

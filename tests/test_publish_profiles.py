@@ -12,7 +12,15 @@ import pytest
 
 from jobscraper.publish import COLUMNS, PublishSettings, build_rows
 from jobscraper.publish_cli import EXIT_NEON, run_publish
+from jobscraper.storage.neon import NeonError, NeonPublisher
 from jobscraper.utils.errors import StorageError
+
+
+def test_prune_profiles_refuses_an_empty_keep_list() -> None:
+    publisher = NeonPublisher("postgresql://example.invalid/db")
+    with pytest.raises(NeonError) as caught:
+        publisher.prune_profiles([])
+    assert "refusing to prune" in str(caught.value)
 
 NOW = datetime(2026, 10, 16, 9, tzinfo=UTC)
 

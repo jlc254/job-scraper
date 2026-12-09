@@ -140,17 +140,20 @@ def test_a_missing_compute_figure_skips_that_check() -> None:
     assert check(cu_hours=None) == []
 
 
+DECIMAL_GB = 1_000_000_000
+
+
 def test_egress_stays_quiet_below_seventy_percent() -> None:
-    assert check(transfer_bytes=int(3.49 * db_health.GB)) == []
+    assert check(transfer_bytes=3_490_000_000) == []
 
 
 def test_egress_warns_at_seventy_percent() -> None:
-    problems = check(transfer_bytes=int(3.5 * db_health.GB))
+    problems = check(transfer_bytes=3_500_000_000)
     assert any("egress" in p and "warning" in p and "70%" in p for p in problems)
 
 
 def test_egress_is_critical_at_ninety_percent() -> None:
-    problems = check(transfer_bytes=int(4.5 * db_health.GB))
+    problems = check(transfer_bytes=4_500_000_000)
     assert any("egress" in p and "critical" in p for p in problems)
 
 
@@ -229,7 +232,7 @@ def test_main_reports_usage_figures_and_passes_the_limits(
         db_health, "_read_database", lambda dsn: ({"juliet": timedelta(hours=2)}, 10 * MB)
     )
     monkeypatch.setattr(db_health, "_branch_count", lambda *a: 2)
-    monkeypatch.setattr(db_health, "_project_usage", lambda *a: (74.0, 2 * db_health.GB))
+    monkeypatch.setattr(db_health, "_project_usage", lambda *a: (74.0, 2_000_000_000))
 
     # 74 of the default 100 CU-hour cap is 74%: past the warning line, below critical.
     assert db_health.main([]) == 1
@@ -364,8 +367,10 @@ def test_project_usage_returns_cu_hours_and_egress_bytes(
     "payload",
     [
         {},
+        [],
         {"project": None},
         {"project": {"data_transfer_bytes": 0}},
+        {"project": {"compute_time_seconds": 4686}},
         {"project": {"compute_time_seconds": "4686"}},
         {"project": {"compute_time_seconds": True}},
         {"project": {"compute_time_seconds": 4686, "data_transfer_bytes": "1 GB"}},

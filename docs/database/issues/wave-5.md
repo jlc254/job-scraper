@@ -68,9 +68,13 @@ row or a residual-risk bullet in [`../verification-log.md`](../verification-log.
    Integrations → Vercel → Production branch: `main`, then redeploy. No API exposes
    this setting; it is also what releases the `vercel production branch` restriction
    that currently blocks deleting the drill branch and its endpoint.
-2. **Republish into `main`**, then delete `drill/2026-11-02`, its endpoint, and
-   snapshot `drill-pitr-2026-11-02`; create the `baseline-*` snapshot (BAK-01).
-   Deletion is destructive and waits for explicit go-ahead.
+2. **Move the read-write endpoint (and verify the publisher DSN) to `main` before
+   republishing.** Flip Vercel's production branch to `main`, move
+   `ep-ancient-waterfall-b55wkxu3` back to `main`, and confirm `NEON_DATABASE_URL_PUBLISHER`
+   resolves to `main`. Only then republish into `main` and verify
+   `max(published_at) >= 2026-11-02T22:18:47.628Z`. Then delete `drill/2026-11-02`,
+   its endpoint, and snapshot `drill-pitr-2026-11-02`; create the `baseline-*`
+   snapshot (BAK-01). Deletion is destructive and waits for explicit go-ahead.
 3. **One scheduled `daily.yml` run** after the above, kept green: the publish summary
    must print `"ok": true` and the health step `"problems": []`. This is acceptance
    criterion 6 and cannot be produced from the repository. A manual `workflow_dispatch`
