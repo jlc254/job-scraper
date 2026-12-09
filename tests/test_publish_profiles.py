@@ -22,6 +22,7 @@ def test_prune_profiles_refuses_an_empty_keep_list() -> None:
         publisher.prune_profiles([])
     assert "refusing to prune" in str(caught.value)
 
+
 NOW = datetime(2026, 10, 16, 9, tzinfo=UTC)
 
 
