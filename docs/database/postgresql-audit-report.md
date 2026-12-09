@@ -395,7 +395,7 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 ### Monitoring
 
 #### MON-01 — No database-capacity or limit alerting
-- **Status:** Partially implemented (`scripts/db_health.py`, 2026-12-08; size, freshness, and branch checks verified 2026-12-09 — compute-hours and egress are still unchecked, see [`verification-log.md`](verification-log.md) item 22)
+- **Status:** Verified implemented (`scripts/db_health.py`, 2026-12-08; freshness, size, branch count, CU-hours, and egress thresholds exercised 2026-12-09 — see [`verification-log.md`](verification-log.md) item 22)
 - **Evidence:** Alerting consists of GitHub Actions failure notifications and an optional Healthchecks ping. No alert covers database size, CU-hours, branch count, connection count, or egress.
 - **Description:** Free-tier limits fail by throttling or suspending, not by a graceful error. The first signal would be a failed publish or an unavailable dashboard.
 - **Risk / impact:** Medium. Storage and branches are the realistic risks (compute has large headroom).

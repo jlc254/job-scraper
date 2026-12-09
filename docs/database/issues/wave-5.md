@@ -28,9 +28,12 @@ evidence instead of guesses.
 - [ ] **19.** Execute section G of the report, record every item as `PASS`,
       `FAIL`, or `BLOCKED (reason)` with date and command, list the accepted
       residual risks, and confirm one green scheduled run of `daily.yml`.
-      *(Docs half done in `verification-log.md`: 22 PASS, 1 FAIL, 4 BLOCKED.
-      The FAIL is item 22 — `db_health.py` has no CU-hours threshold. The green
-      scheduled run is outstanding — see "Pending operator actions" below.)*
+      *(Docs half done in `verification-log.md`: 23 PASS, 4 BLOCKED. The blockers
+      are the drill teardown (item 23), the dashboard runtime role (item 1), the
+      real-login timeout (item 4), and alert delivery (item 20). Item 22 now passes:
+      `db_health.py` checks CU-hours and egress as well as size, branch count, and
+      freshness. The green scheduled run is outstanding — see "Pending operator
+      actions" below.)*
 
 ## Acceptance criteria
 
