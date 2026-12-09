@@ -1,15 +1,17 @@
 """Database health checks for the daily publish (Task 11, audit MON-01/MON-02).
 
 What: after a publish, verify that every profile's `publish_meta` row is recent, that the
-database has not grown past its storage budget, and that the Neon branch count is not
-crowding the plan cap. Problems are emitted as one JSON line so the workflow log is
+database has not grown past its storage budget, that the Neon branch count is not crowding
+the plan cap, and that the billing period's compute and egress consumption are below the
+Free-plan allowances. Problems are emitted as one JSON line so the workflow log is
 machine-readable.
 Inputs: `NEON_DATABASE_URL_PUBLISHER` (required), `NEON_API_KEY`/`NEON_PROJECT_ID`
-(optional; the branch check is skipped with a notice when either is absent).
-Outputs: `{"event": "db_health", "heartbeat": ..., "problems": [...]}` on stdout.
+(optional; the branch and usage checks are skipped with a notice when either is absent).
+Outputs: `{"event": "db_health", "heartbeat": ..., "cu_hours": ..., "egress_gb": ...,
+"problems": [...]}` on stdout.
 Failure behavior: exit 0 when clean, 1 when any problem is reported (including a configured
-branch check that could not run), 2 when the core check itself could not run. Connection
-strings are never printed.
+branch or usage check that could not run), 2 when the core check itself could not run.
+Connection strings are never printed.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from urllib.parse import quote
 import psycopg
 
 MB = 1024 * 1024
+GB = 1_000_000_000  # Neon reports data_transfer_bytes in decimal GB.
 NEON_API_BASE = "https://console.neon.tech/api/v2"
 WARN_PCT = 70
 CRITICAL_PCT = 90
@@ -40,6 +43,10 @@ def check(
     branch_count: int | None,
     max_branches: int,
     ages: Mapping[str, timedelta],
+    cu_hours: float | None = None,
+    max_cu_hours: int = 100,
+    transfer_bytes: int | None = None,
+    max_transfer_gb: int = 5,
 ) -> list[str]:
     """Return every problem worth alerting on. Pure: no database, no clock, no environment."""
     problems: list[str] = []
@@ -82,6 +89,35 @@ def check(
                 f"({branch_pct:.0f}%)"
             )
 
+    # `compute_time_seconds` is CU-seconds weighted by compute size, so dividing by 3600
+    # yields CU-hours directly. It resets each billing period, matching the Free allowance.
+    if cu_hours is not None:
+        compute_pct = cu_hours / max_cu_hours * 100
+        if compute_pct >= CRITICAL_PCT:
+            problems.append(
+                f"compute critical: {cu_hours:.1f} of the {max_cu_hours} CU-hour cap "
+                f"({compute_pct:.0f}%)"
+            )
+        elif compute_pct >= WARN_PCT:
+            problems.append(
+                f"compute warning: {cu_hours:.1f} of the {max_cu_hours} CU-hour cap "
+                f"({compute_pct:.0f}%)"
+            )
+
+    if transfer_bytes is not None:
+        egress_gb = transfer_bytes / GB
+        egress_pct = egress_gb / max_transfer_gb * 100
+        if egress_pct >= CRITICAL_PCT:
+            problems.append(
+                f"egress critical: {egress_gb:.2f} GB of the {max_transfer_gb} GB cap "
+                f"({egress_pct:.0f}%)"
+            )
+        elif egress_pct >= WARN_PCT:
+            problems.append(
+                f"egress warning: {egress_gb:.2f} GB of the {max_transfer_gb} GB cap "
+                f"({egress_pct:.0f}%)"
+            )
+
     return problems
 
 
@@ -109,6 +145,8 @@ def _branch_count(api_key: str, project_id: str, api_base: str) -> int:
         )
         with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310
             payload = json.loads(response.read().decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("unexpected branches payload")
         branches = payload.get("branches")
         if not isinstance(branches, list):
             raise ValueError("unexpected branches payload")
@@ -121,17 +159,53 @@ def _branch_count(api_key: str, project_id: str, api_base: str) -> int:
     raise ValueError("branch pagination did not terminate")
 
 
+def _project_usage(api_key: str, project_id: str, api_base: str) -> tuple[float, int]:
+    """Return this billing period's CU-hours and egress bytes from the project object.
+
+    `GET /projects/{id}` exposes `compute_time_seconds` (CU-seconds, weighted by compute
+    size) and `data_transfer_bytes` on the Free plan, unlike the consumption-history
+    endpoints, which require a paid plan. Both counters reset at the period boundary.
+    """
+    url = f"{api_base.rstrip('/')}/projects/{project_id}"
+    request = urllib.request.Request(  # noqa: S310 - https base, never a file URL
+        url,
+        headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310
+        payload = json.loads(response.read().decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("unexpected project payload")
+    project = payload.get("project")
+    if not isinstance(project, dict):
+        raise ValueError("unexpected project payload")
+    seconds = project.get("compute_time_seconds")
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+        raise ValueError("project payload is missing compute_time_seconds")
+    if "data_transfer_bytes" not in project:
+        raise ValueError("project payload is missing data_transfer_bytes")
+    transfer = project["data_transfer_bytes"]
+    if not isinstance(transfer, (int, float)) or isinstance(transfer, bool):
+        raise ValueError("project payload has a non-numeric data_transfer_bytes")
+    return float(seconds) / 3600, int(transfer)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check Neon freshness, storage, and branches.")
+    parser = argparse.ArgumentParser(
+        description="Check Neon freshness, storage, branches, compute, and egress."
+    )
     parser.add_argument("--max-age-hours", type=int, default=26)
     parser.add_argument("--max-branches", type=int, default=8)
     parser.add_argument("--max-storage-mb", type=int, default=700)
+    parser.add_argument("--max-cu-hours", type=int, default=100)
+    parser.add_argument("--max-transfer-gb", type=int, default=5)
     args = parser.parse_args(argv)
 
     for flag, value in (
         ("--max-age-hours", args.max_age_hours),
         ("--max-branches", args.max_branches),
         ("--max-storage-mb", args.max_storage_mb),
+        ("--max-cu-hours", args.max_cu_hours),
+        ("--max-transfer-gb", args.max_transfer_gb),
     ):
         if value <= 0:
             print(f"{flag} must be positive", file=sys.stderr)
@@ -150,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     api_key = os.environ.get("NEON_API_KEY", "").strip()
     project_id = os.environ.get("NEON_PROJECT_ID", "").strip()
     branch_count: int | None = None
+    cu_hours: float | None = None
+    transfer_bytes: int | None = None
     problems: list[str] = []
     if api_key and project_id:
         api_base = os.environ.get("NEON_API_BASE", "").strip() or NEON_API_BASE
@@ -160,8 +236,15 @@ def main(argv: list[str] | None = None) -> int:
             # an unchecked branch cap is a real problem, not a silent skip.
             print(f"branch check failed: {type(exc).__name__}", file=sys.stderr)
             problems.append(f"branch check failed: {type(exc).__name__}")
+        try:
+            cu_hours, transfer_bytes = _project_usage(api_key, project_id, api_base)
+        except (OSError, ValueError) as exc:
+            # Same reasoning as the branch check: an unchecked plan limit is a problem.
+            print(f"usage check failed: {type(exc).__name__}", file=sys.stderr)
+            problems.append(f"usage check failed: {type(exc).__name__}")
     else:
         print("branch check skipped: NEON_API_KEY/NEON_PROJECT_ID not set", file=sys.stderr)
+        print("usage check skipped: NEON_API_KEY/NEON_PROJECT_ID not set", file=sys.stderr)
 
     problems.extend(
         check(
@@ -172,6 +255,10 @@ def main(argv: list[str] | None = None) -> int:
             branch_count=branch_count,
             max_branches=args.max_branches,
             ages=ages,
+            cu_hours=cu_hours,
+            max_cu_hours=args.max_cu_hours,
+            transfer_bytes=transfer_bytes,
+            max_transfer_gb=args.max_transfer_gb,
         )
     )
     print(
@@ -179,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "event": "db_health",
                 "heartbeat": "configured" if ages else "missing",
+                "cu_hours": None if cu_hours is None else round(cu_hours, 2),
+                "egress_gb": None if transfer_bytes is None else round(transfer_bytes / GB, 2),
                 "problems": problems,
             },
             sort_keys=True,

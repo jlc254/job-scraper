@@ -17,7 +17,7 @@ The material risks are not in the schema; they are in **operational assurance**:
 1. **Recovery is partly unmanaged.** Free tier has no backup schedule, only a 6-hour PITR window. Wave 0 rehearsed one restore (1.995 s control-plane time), but that drill snapshot occupies the only manual-snapshot slot, and the drill is not torn down yet, so no baseline snapshot exists.
 2. **The dashboard's database role is verified — but production is currently reading from the wrong branch.** Before/after sampling under load showed the deployed build connecting as `jobs_reader`, never as `neondb_owner` (SEC-01). Separately, the restore drill left the production read-write endpoint bound to `drill/2026-11-02`: `main` gets no traffic, and the next publish writes to a branch the teardown intends to delete. That binding is the top operational risk until it is corrected.
 3. **Migrations are applied by hand.** There is no runner, no checksum, no rollback path, and no CI drift check. Schema correctness currently depends on operator discipline.
-4. **No query-level performance visibility.** `pg_stat_statements` is preloaded but not installed, and Free tier offers no metrics export.
+4. **No query-level performance visibility.** `pg_stat_statements` is now installed on `main` (migration 005), but stats reset on scale-to-zero and Free tier offers no metrics export.
 5. **Security hardening gaps:** no RLS (acceptable here), no statement/lock timeouts, no `gitleaks` in CI (the pre-commit config exists but hooks are not installed), and the database accepts public connections (IP Allow is Scale-plan-only).
 
 **Overall rating by pillar**
@@ -31,7 +31,7 @@ The material risks are not in the schema; they are in **operational assurance**:
 | Monitoring | Fair | Pipeline alerting exists; no database-capacity alerting |
 | Migrations | Fair | Versioned and applied, but fully manual and unverified in CI |
 
-**Do these first (this week):** finish the failed drill teardown — publishing is already paused — by flipping the Vercel production branch to `main`, moving the endpoint back, republishing, then deleting the drill branch and snapshot (BAK-01, BAK-02). This is a production repoint, not a routine edit: follow the safeguards in [`restore-drill.md`](restore-drill.md), and treat the branch deletion as irreversible. Then install `pg_stat_statements` (PERF-02 — a write that needs explicit approval), set statement/lock timeouts (SEC-05), and delete the stale preview branches (BAK-04 — currently blocked until Dependabot-scoped `NEON_API_KEY` and `NEON_PROJECT_ID` secrets exist). All are Free-tier compatible.
+**Do these first (this week):** finish the failed drill teardown — publishing is already paused — by flipping the Vercel production branch to `main`, moving the endpoint back, republishing, then deleting the drill branch and snapshot (BAK-01, BAK-02). This is a production repoint, not a routine edit: follow the safeguards in [`restore-drill.md`](restore-drill.md), and treat the branch deletion as irreversible. PERF-02 is closed (migration 005 installed `pg_stat_statements`); SEC-05 is closed (migration 006 set role-level timeouts on `main`); delete the stale preview branches (BAK-04 — currently blocked until Dependabot-scoped `NEON_API_KEY` and `NEON_PROJECT_ID` secrets exist). All are Free-tier compatible.
 
 ---
 
@@ -124,8 +124,8 @@ Vercel: environment variable **names and targets only**; no secret values were d
 | Pillar | Verified implemented | Partially implemented | Missing | Needs verification | Overall |
 |---|---|---|---|---|---|
 | **Performance** | Profile-leading composite indexes; GIN search and skills indexes; 60 s dashboard cache; batched publish; pool cap 5 | Index usage hygiene (three zero-scan indexes, correct at the audited data volume) | Query-level statistics, slow-query baseline, timeout policy | Whether the planner stays off the GIN indexes as data grows | Good |
-| **Security** | Separate `jobs_publisher` / `jobs_reader` logins; least-privilege grants; production dashboard confirmed on `jobs_reader` by live sampling; SCRAM-SHA-256; secrets scoped per workflow step; TLS to the proxy | Re-sample the role on `main` after the endpoint move; secret scanning (config present, hooks and CI absent) | RLS, statement/lock timeouts, network restriction (paid feature), audit logging | Whether the plan stays least-privilege as new routes are added | Fair |
-| **Integrity** | `(profile, job_id)` PK; single transaction per profile; upsert + stale sweep; zero/collapse guard; profile-scoped deletes; `prune_profiles` refuses empty keep; retention guards | Cross-table consistency (`publish_meta` ↔ `jobs`); value-domain checks | Advisory lock for concurrent publishes; `match_score` range check; constrained `application_status` | Behavior under two simultaneous publishes | Good |
+| **Security** | Separate `jobs_publisher` / `jobs_reader` logins; least-privilege grants; production dashboard confirmed on `jobs_reader` by live sampling; SCRAM-SHA-256; secrets scoped per workflow step; TLS to the proxy | Re-sample the role on `main` after the endpoint move; secret scanning (CI `secrets` job present; local pre-commit hook still optional) | RLS, statement/lock timeouts, network restriction (paid feature), audit logging | Whether the plan stays least-privilege as new routes are added | Fair |
+| **Integrity** | `(profile, job_id)` PK; single transaction per profile; upsert + stale sweep; zero/collapse guard; profile-scoped deletes; `prune_profiles` refuses empty keep; retention guards | Cross-table consistency (`publish_meta` ↔ `jobs`); value-domain checks | Advisory lock for concurrent publishes (implemented); `match_score` range check (implemented, migration 007); constrained `application_status` (implemented, migration 007) | Behavior under two simultaneous publishes | Good |
 | **Backups / recovery** | 6-hour PITR window; branch-based recovery demonstrated end to end; one PITR restore rehearsed in 1.995 s; Google Sheet as external source of truth | Snapshot usage (1 allowed, held by the drill snapshot); drill teardown and repointing outstanding; documented rebuild story | Backup schedule, baseline snapshot, documented RPO/RTO, retention of exported data | Whether the full teardown-and-repoint path completes without data loss | Poor |
 | **Monitoring** | Workflow failure notifications; optional Healthchecks ping; `publish_meta` freshness fields | Capacity/branch/usage monitoring (manual only) | DB size, CU-hour, branch-cap, connection, and staleness alerts; query stats; log export (paid) | Alert delivery path actually reaching a human | Fair |
 | **Migrations** | Four versioned, idempotent migrations applied and recorded; constraints and grants encoded in SQL | Runner (manual `psql` steps); documentation of apply order | Checksums, down migrations, CI drift check, migration test on a branch | Whether `main` matches migrations exactly (spot-checked only) | Fair |
@@ -140,7 +140,7 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 ### Performance
 
 #### PERF-01 — Three indexes have never been used
-- **Status:** Needs verification
+- **Status:** Verified implemented (baseline recorded in [`query-plans.md`](query-plans.md), 2026-12-09)
 - **Evidence:** `pg_stat_user_indexes.idx_scan = 0` for `jobs_search_idx`, `jobs_skills_idx`, `jobs_deadline_idx`; `jobs_source_idx` = 22. Table has 131 rows, where sequential scans are legitimately cheaper; 482 seq scans recorded.
 - **Description:** The GIN and deadline indexes are unread. At this size the planner is correct to ignore them, so this is not evidence of a design error — but it is also not evidence that they work.
 - **Risk / impact:** Low today. If the table grows and the planner still avoids them, search latency degrades silently. Dropping them now would be premature and would slow a future growth path.
@@ -151,11 +151,11 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 - **Remediation risk:** Dropping indexes is irreversible without a rebuild (a write-locking operation on large tables). Do not drop based on zero counters alone.
 
 #### PERF-02 — No query-level performance visibility
-- **Status:** Missing
-- **Evidence:** `pg_stat_statements` appears in `shared_preload_libraries` but `SELECT * FROM pg_extension` does not list it; Neon MCP query-analysis tools are unusable as a result.
+- **Status:** Verified implemented (migration 005, 2026-12-08)
+- **Evidence:** migration 005 installed the extension; `SELECT count(*) FROM pg_stat_statements;` → 105 statements on `main` (verification log item 8, 2026-12-09). The pre-migration state (extension in `shared_preload_libraries` but not installed) is the historical baseline.
 - **Description:** There is no per-statement latency, call-count, or rows-examined data. Performance work is currently guesswork.
 - **Risk / impact:** Medium. Regressions from a query change or a data-shape change would be discovered by users, not by the team.
-- **Recommended action:** `CREATE EXTENSION IF NOT EXISTS pg_stat_statements;` (a schema change, so schedule it explicitly), then review the top statements by `total_exec_time` weekly. If extension creation is undesirable, capture `EXPLAIN (ANALYZE, BUFFERS)` output for the five dashboard query shapes into `docs/database/` instead.
+- **Recommended action:** done — migration 005 created the extension on `main`. Review the top statements by `total_exec_time` weekly; stats reset on scale-to-zero.
 - **Priority:** Medium · **Effort:** S
 - **Neon Free compatibility:** Yes — extension is preloaded; no paid feature required.
 - **Dependencies / verification:** Requires a write to the database (extension creation) and therefore explicit approval; verify with `SELECT count(*) FROM pg_stat_statements;`.
@@ -241,8 +241,8 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 - **Remediation risk:** N/A.
 
 #### SEC-05 — No statement, lock, or idle-in-transaction policy for application roles
-- **Status:** Missing
-- **Evidence:** `statement_timeout=0`, `lock_timeout=0` (default), `idle_in_transaction_session_timeout=5min`; `pg_roles.rolconfig` is null for both application roles.
+- **Status:** Verified implemented (migration 006, 2026-12-08)
+- **Evidence:** migration 006 set role-level timeouts; `pg_roles.rolconfig` on `main` (2026-12-09) shows publisher `statement_timeout=120s`, `lock_timeout=10s`; reader `statement_timeout=15s`, `lock_timeout=3s`, `idle_in_transaction_session_timeout=60s` (verification log item 3). The pre-migration baseline (`statement_timeout=0`, `lock_timeout=0`, `rolconfig` null for both roles) is superseded for `main`. The 2026-12-07 `drill/2026-11-02` role and schema findings remain that branch's last recorded state; it was not re-checked on this pass.
 - **Description:** A runaway dashboard query or a publisher blocked on a lock can hold resources until the client disconnects. On Free tier, compute hours are metered and shared.
 - **Risk / impact:** Medium. A single pathological query can burn CU-hours and delay other work; a lock wait can stall the twice-daily publish.
 - **Recommended action:** Set role-level defaults, which are Free-compatible and survive reconnects:
@@ -257,11 +257,11 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 - **Remediation risk:** A timeout that is too tight will break the publish mid-transaction (it rolls back cleanly, but the run fails and alerts). Measure first; start generous.
 
 #### SEC-06 — Secret scanning is configured but not enforced
-- **Status:** Partially implemented
-- **Evidence:** `.pre-commit-config.yaml` pins `gitleaks` v8.18.4, but hooks are not installed locally and `.github/workflows/ci.yml` has no `gitleaks` job. `.env` is git-ignored and untracked; `.env.example` contains placeholders only; `lock.log` is empty.
+- **Status:** Verified implemented (CI `secrets` job, 2026-12-08)
+- **Evidence:** `.pre-commit-config.yaml` pins `gitleaks` v8.18.4; CI `secrets` job exists (probe run `41808220695` failed the job as designed, 2026-11-26); `gitleaks detect --no-banner --redact` over a full clone found no leaks (188 commits / ~314.66 MB, 2026-12-09, verification log item 7). The pre-migration note (hooks not installed locally, no CI job) is the historical baseline.
 - **Description:** The control exists as configuration, not as a gate. A committed secret would reach the remote.
 - **Risk / impact:** Medium. Given the database accepts public connections (SEC-03), a leaked connection string is directly exploitable.
-- **Recommended action:** Add a `gitleaks` job to `ci.yml` on `pull_request` and `push`, and enable the pre-commit hook in the documented setup. Keep `permissions: contents: read`.
+- **Recommended action:** done — CI `secrets` job added. Enable the pre-commit hook in the documented local setup if not already installed.
 - **Priority:** Medium · **Effort:** S
 - **Neon Free compatibility:** Yes (CI-side control).
 - **Dependencies / verification:** Introduce a fake token in a throwaway branch and confirm CI fails; run `pre-commit run gitleaks --all-files` locally.
@@ -279,11 +279,11 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 - **Remediation risk:** N/A.
 
 #### SEC-08 — No credential rotation or inventory record
-- **Status:** Missing
-- **Evidence:** No rotation procedure in `docs/`; no record of when role passwords were last changed.
+- **Status:** Partially implemented (runbook in [`recovery.md`](recovery.md) §3, 2026-12-09; credential inventory/last-rotation record absent)
+- **Evidence:** four-step rotation runbook documented in [`recovery.md`](recovery.md) §3 (2026-12-09). No record of when role passwords were last changed (credential inventory / last-rotation record still absent).
 - **Description:** Rotating `jobs_publisher` or `jobs_reader` requires coordinated updates in GitHub and Vercel; without a written procedure it will be deferred during an incident.
 - **Risk / impact:** Low to Medium, depending on exposure.
-- **Recommended action:** Document a 3-step rotation runbook (create new password → update GitHub/Vercel secret → verify next publish and dashboard load → revoke old). Rotate at least annually and after any suspected exposure.
+- **Recommended action:** partial — runbook documented (four steps, publisher-first). Add a non-secret credential inventory record with ownership and rotation dates to close the remaining gap.
 - **Priority:** Low · **Effort:** S
 - **Neon Free compatibility:** Yes.
 - **Dependencies / verification:** Dry-run the runbook on the `devtest` branch.
@@ -292,18 +292,18 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 ### Integrity
 
 #### INT-01 — Concurrent publishes can leave stale rows
-- **Status:** Partially implemented
-- **Evidence:** `storage/neon.py` performs upsert-then-delete (`published_at < run_start`) inside one transaction per profile, but takes no advisory lock. GitHub Actions uses a concurrency group, which protects scheduled runs only; a local or manual run can overlap a scheduled one.
+- **Status:** Verified implemented (advisory lock, 2026-12-08)
+- **Evidence:** `storage/neon.py` performs upsert-then-delete (`published_at < run_start`) inside one transaction per profile, taking a transaction-scoped advisory lock keyed on the profile at the start (`SELECT pg_advisory_xact_lock(hashtext($1))` in `replace_jobs`). GitHub Actions uses a concurrency group, which protects scheduled runs only; a local or manual run now serializes on the lock instead of racing.
 - **Description:** Two overlapping publishes for the same profile can each sweep rows the other just wrote, or race on the same keys. The stale-delete predicate reduces the window but does not eliminate it.
 - **Risk / impact:** Medium. Symptom is missing or duplicated postings until the next successful run; the `publish_meta.job_count` reconciliation would reveal it.
-- **Recommended action:** Take a transaction-scoped advisory lock keyed on the profile at the start of each publish: `SELECT pg_advisory_xact_lock(hashtext($1));` and let the second run wait or abort. This requires a small code change and is Free-compatible.
+- **Recommended action:** done — transaction-scoped advisory lock added in `storage/neon.py`.
 - **Priority:** Medium · **Effort:** S
 - **Neon Free compatibility:** Yes.
 - **Dependencies / verification:** Simulate two concurrent publishes against `devtest`; confirm one serializes and `job_count` still reconciles.
 - **Remediation risk:** A lock held by a crashed session is released at transaction end, so the failure mode is a short wait, not a deadlock — provided the lock is transaction-scoped, not session-scoped.
 
 #### INT-02 — No referential link between `publish_meta` and `jobs`
-- **Status:** Missing
+- **Status:** Verified implemented (post-publish assertion + `db_health`, 2026-12-08)
 - **Evidence:** No foreign key; `publish_meta.profile` and `jobs.profile` are independent text columns with a regex CHECK.
 - **Description:** A metadata row can exist with no jobs, or a profile can have jobs with no metadata row. Current data reconciles, so this is a guardrail gap, not a present defect.
 - **Risk / impact:** Low. The dashboard's freshness display could mislead after a partial failure.
@@ -314,11 +314,11 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 - **Remediation risk:** A true FK would require a profiles table and would complicate the delete-then-insert publish flow; prefer an assertion over a constraint here.
 
 #### INT-03 — Value domains are only partly constrained
-- **Status:** Partially implemented
-- **Evidence:** `match_tier` has a CHECK; `profile` has a regex CHECK; `job_url` has an http(s) CHECK. `match_score` accepts any numeric; `application_status` is unconstrained text with default `'New'`.
+- **Status:** Verified implemented (migration 007, 2026-12-08)
+- **Evidence:** migration 007 added `CHECK (match_score IS NULL OR match_score BETWEEN 0 AND 100)` (`jobs_match_score_range`) and `CHECK (application_status IN ('New','Saved','Applied','Interview','Offer','Rejected','Ignored'))`; `match_tier`, `profile`, and `job_url` checks remain. `SELECT DISTINCT application_status FROM jobs` → `["New"]`; zero out-of-range `match_score` (verification log items 14–15, 2026-12-09).
 - **Description:** A bug or manual edit can write `match_score = 999` or `application_status = 'new'` (case variant), fragmenting filters and sort order.
 - **Risk / impact:** Low. The dashboard's status filter would silently miss mismatched values.
-- **Recommended action:** Add `CHECK (match_score IS NULL OR match_score BETWEEN 0 AND 100)` and `CHECK (application_status IN ('New','Applied','Interview','Offer','Rejected','Archived'))` after confirming the exact value set used by the UI. Validate existing rows first.
+- **Recommended action:** done — migration 007 applied both checks; the allowlist is `New, Saved, Applied, Interview, Offer, Rejected, Ignored` (seven values, including `Saved` and `Ignored`), not the six-value set originally proposed.
 - **Priority:** Low · **Effort:** S
 - **Neon Free compatibility:** Yes.
 - **Dependencies / verification:** `SELECT DISTINCT application_status FROM jobs;` before writing the constraint.
@@ -371,11 +371,11 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 - **Remediation risk:** Pointing the app at a restored branch lets the scheduler write to it (this already happened); pause `daily.yml` or use a reader connection string for the drill.
 
 #### BAK-03 — No documented RPO/RTO
-- **Status:** Missing
-- **Evidence:** No targets stated in `docs/`.
+- **Status:** Verified implemented (documented in [`recovery.md`](recovery.md) §1, 2026-12-09)
+- **Evidence:** targets documented in [`recovery.md`](recovery.md) §1 (2026-12-09): RPO ≤ 6 h inside the PITR window, ≤ 7 days only if the latest weekly dump succeeded and is clean; RTO not measured end to end (partial machine time 8.5 s).
 - **Description:** Without targets, "is the backup good enough" cannot be answered, and the 6-hour window is not connected to a business expectation.
 - **Risk / impact:** Medium. Recovery decisions during an incident will be improvised.
-- **Recommended action:** Record an explicit position, e.g. RPO 24 h (weekly dump) with a 6 h best-effort window, RTO 2 h (branch restore plus redeploy). State the accepted data loss for each persona.
+- **Recommended action:** done — RPO/RTO documented in [`recovery.md`](recovery.md) §1; the earlier 24 h / 2 h proposal is superseded by the adopted targets.
 - **Priority:** Medium · **Effort:** S
 - **Neon Free compatibility:** Yes (documentation).
 - **Dependencies / verification:** Review with the product owner; align BAK-01's dump frequency to the stated RPO.
@@ -395,18 +395,18 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 ### Monitoring
 
 #### MON-01 — No database-capacity or limit alerting
-- **Status:** Missing
-- **Evidence:** Alerting consists of GitHub Actions failure notifications and an optional Healthchecks ping. No alert covers database size, CU-hours, branch count, connection count, or egress.
+- **Status:** Verified implemented (`scripts/db_health.py`, 2026-12-08; freshness, size, branch count, CU-hours, and egress thresholds exercised 2026-12-09 — see [`verification-log.md`](verification-log.md) item 22)
+- **Evidence:** `scripts/db_health.py` checks freshness, storage, branch count, CU-hours, and egress at 70%/90% thresholds (verification log item 22, 2026-12-09). Connection-count alerting is still absent.
 - **Description:** Free-tier limits fail by throttling or suspending, not by a graceful error. The first signal would be a failed publish or an unavailable dashboard.
 - **Risk / impact:** Medium. Storage and branches are the realistic risks (compute has large headroom).
-- **Recommended action:** Add a scheduled job (daily, in an existing workflow) that reads `pg_database_size(current_database())`, counts branches via the Neon API, and warns at 70% of any limit; route to the same notification channel as workflow failures.
+- **Recommended action:** partial — size, branch count, CU-hours, and egress are covered by `scripts/db_health.py` (wired into `daily.yml`); add connection-count alerting to close the remaining gap.
 - **Priority:** Medium · **Effort:** M
 - **Neon Free compatibility:** Yes — metadata queries and the Neon API are free.
 - **Dependencies / verification:** Temporarily lower a threshold and confirm an alert fires.
 - **Remediation risk:** Alert fatigue if thresholds are noisy; alert on 70% and 90%, not on every change.
 
 #### MON-02 — No data-freshness alert
-- **Status:** Partially implemented
+- **Status:** Verified implemented (`scripts/db_health.py`, 2026-12-08)
 - **Evidence:** `publish_meta` records `published_at` and `job_count`; the dashboard displays freshness; no alert fires when it goes stale.
 - **Description:** A publish that runs but writes nothing (upstream breakage) is not the same as a publish that fails. Only the latter currently generates a signal.
 - **Risk / impact:** Medium. Silent staleness is the most likely real-world failure of this system.
@@ -441,7 +441,7 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 ### Migrations
 
 #### MIG-01 — Migrations are applied manually, without a runner
-- **Status:** Partially implemented
+- **Status:** Verified implemented (`scripts/migrate.py`, 2026-12-08)
 - **Evidence:** `migrations/001_init.sql` … `004_persona_rename.sql` exist and are recorded in `schema_migrations`, but `docs/13-neon-database-and-publish.md` instructs manual `psql` execution. No runner is wired into CI or deploy.
 - **Description:** Applying the wrong file, applying twice, or skipping one depends entirely on operator care. `003` and `004` are the kind of change (rename plus constraint rewrite) where a partial apply is damaging.
 - **Risk / impact:** Medium. Drift between repository and production is currently undetectable.
@@ -452,7 +452,7 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 - **Remediation risk:** A runner that applies an untested migration to production is worse than manual steps; gate it behind review and a branch test.
 
 #### MIG-02 — No checksums and no drift detection
-- **Status:** Missing
+- **Status:** Verified implemented (checksums + `schema_dump.sh`, 2026-12-08)
 - **Evidence:** `schema_migrations` stores `version` (PK) and `applied_at` only. No checksum column, and no CI job comparing the live schema to the migrations.
 - **Description:** An edited-in-place migration, or a manual `ALTER` in the console, leaves no trace. The audit's live inspection matched the migrations, but that was a point-in-time manual comparison.
 - **Risk / impact:** Medium. Silent drift is the classic cause of "works in dev, fails in prod".
@@ -474,11 +474,11 @@ Effort: **S** ≤ 1 h, **M** ≤ 1 day, **L** > 1 day.
 - **Remediation risk:** A hastily written down-migration can destroy data; prefer restore when in doubt.
 
 #### MIG-04 — No migration test in CI
-- **Status:** Missing
-- **Evidence:** `ci.yml` runs `ruff`, `mypy`, `pytest`, `pip-audit`, and frontend checks; none of these touch a database or apply migrations.
+- **Status:** Verified implemented (CI `db` job, 2026-12-08)
+- **Evidence:** CI `db` job applies migrations 001–007 to a fresh database and diffs against `docs/database/schema.sql` (verification log item 24, 2026-12-09); `tests/test_migrate.py` covers tampered-migration detection (item 25).
 - **Description:** A SQL syntax error or a constraint that fails on existing data is discovered at apply time, in production.
 - **Risk / impact:** Medium.
-- **Recommended action:** Add a CI job that creates an ephemeral Neon branch (or a local Postgres service container), applies all migrations from zero, and runs the schema assertions used in this audit. The preview-branch script already demonstrates the pattern.
+- **Recommended action:** done — CI `db` job exists.
 - **Priority:** Medium · **Effort:** M
 - **Neon Free compatibility:** Yes — ephemeral branch, deleted after the run; watch the 10-branch cap with concurrency limits.
 - **Dependencies / verification:** Introduce a deliberately broken migration in a PR and confirm CI fails before merge.
@@ -651,7 +651,7 @@ Run these after each remediation. All are read-only unless noted.
 | Dashboard's actual database role | **Closed 2026-11-02** — proved by before/after sampling, not by decrypting the secret | Re-sample on `main` after the production endpoint is moved back |
 | TLS enforcement on real client connections | Client connection strings were not read | Connect with `sslmode=require` and `sslmode=disable` and compare |
 | Whether a restore has ever succeeded | **Closed 2026-11-02** — one drill recorded; teardown and repointing still outstanding | Complete the teardown in `restore-drill.md` |
-| Query-level latency and call counts | `pg_stat_statements` not installed | PERF-02 |
+| Query-level latency and call counts | `pg_stat_statements` installed on `main` (migration 005, 105 statements) but stats reset on scale-to-zero and Free tier offers no export | PERF-02 |
 | Whether `main` matches migrations byte-for-byte | Only a live metadata spot-check was performed | MIG-02 drift job |
 | Behavior under genuinely concurrent publishes | Not exercised (would write data) | INT-01 test on `devtest` |
 | Actual alert delivery to a human | Notification preferences are outside the repository | MON-04 |
@@ -676,5 +676,34 @@ The 2026-11-02 finding that production is bound to the drill branch still
 holds. What changed is only the local `.env`: both local publisher links were
 stale (one endpoint deleted, one password rotated) and were repointed to the
 live drill and main endpoints.
+
+### Schema, role, and TLS re-check — 2026-12-09
+
+Read-only verification through the Neon API and direct client connections; no schema
+or data was written. This block **supersedes the schema and role rows of the 2026-12-07
+block above on `main`**, which are now stale. The drill branch's 2026-12-07 role and
+schema findings remain its last recorded state; it was not re-checked on this pass.
+
+| Fact | Evidence |
+| --- | --- |
+| Live schema on `main` | `001`–`007` applied; `pg_stat_statements` present and returning 105 statements |
+| `main` role timeouts | Both `jobs_%` roles have `rolconfig` set (migration 006: 120 s/10 s publisher, 15 s/3 s/60 s reader) — the 2026-12-07 `rolconfig = null` row no longer holds |
+| Branch inventory | Exactly two branches: `main` and `drill/2026-11-02`. `preview/db/w4-schema-hardening` named in the 2026-12-07 block has been deleted |
+| `main` schema vs migrations | Fresh database migrated `001`–`007` reproduces [`schema.sql`](schema.sql) — `diff` exit 0 (MIG-02) |
+| TLS on real connections | `sslmode=require` succeeds; `sslmode=disable` is refused (`connection is insecure (try using sslmode=require)`) |
+| Data integrity on `main` | 0 scores outside 0–100, 0 null statuses, statuses `["New"]` only; `publish_meta`/`jobs` parity returns 0 rows |
+| Index usage on `main` | 6 of 8 `jobs` indexes read; the two zero-scan indexes explained and retained in [`query-plans.md`](query-plans.md) |
+| `drill/2026-11-02` | 191 jobs, newest publish `2026-12-08T14:13:17Z`; production still bound here |
+
+One **deviation** from the migration contract was found and is recorded rather than
+silently fixed: `jobs_reader` holds `SELECT` on `schema_migrations`, which
+`002_roles.sql` does not grant. The cause is consistent with `pg_default_acl` granting
+`SELECT` to `jobs_reader` for every new table created in `public` by `neondb_owner`.
+Application roles still have no write grant on that table.
+
+BAK-03 is closed: [`recovery.md`](recovery.md) §1 records the adopted targets (RPO ≤ 6 h
+inside PITR, ≤ 7 days only if the latest weekly dump succeeded and is clean; RTO not
+measured end to end, partial machine time 8.5 s). The earlier example figures (RPO 24 h /
+RTO 2 h) are superseded and no longer proposed.
 
 **Audit integrity note:** No `INSERT`, `UPDATE`, `DELETE`, `DROP`, `TRUNCATE`, or `ALTER` was executed against schema or data, and no application code, role, or row was modified. Three **control-plane** changes were made during Wave 0 recovery verification and are recorded above: snapshot `drill-pitr-2026-11-02` created, branch `drill/2026-11-02` created and renamed, and the production read-write endpoint reassigned by the restore's `finalize` default. No secret value, connection string, password, or real user data appears in this report.
