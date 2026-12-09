@@ -137,7 +137,7 @@ jobs:
           NEON_DATABASE_URL_PUBLISHER: ${{ secrets.NEON_DATABASE_URL_PUBLISHER }}
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
           NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
-        run: python scripts/db_health.py --max-age-hours 26 --max-branches 8 --max-storage-mb 700
+        run: python scripts/db_health.py --max-age-hours 26 --max-branches 8 --max-storage-mb 700 --max-cu-hours 100 --max-transfer-gb 5
 
       # Self-contained on purpose (no repo scripts, no Python packages), so it still works
       # when checkout or the install step is what failed. The token goes through curl's

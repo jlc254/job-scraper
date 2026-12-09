@@ -35,6 +35,10 @@ def check(**overrides: Any) -> list[str]:
         "branch_count": 3,
         "max_branches": 8,
         "ages": FRESH,
+        "cu_hours": None,
+        "max_cu_hours": 100,
+        "transfer_bytes": None,
+        "max_transfer_gb": 5,
     }
     values.update(overrides)
     return db_health.check(NOW, **values)
@@ -110,6 +114,50 @@ def test_a_missing_branch_count_skips_that_check() -> None:
     assert check(branch_count=None) == []
 
 
+def test_compute_stays_quiet_below_seventy_percent() -> None:
+    assert check(cu_hours=69.9) == []
+
+
+def test_compute_warns_at_seventy_percent() -> None:
+    problems = check(cu_hours=70)
+    assert any("compute" in p and "warning" in p and "70%" in p for p in problems)
+
+
+def test_compute_is_critical_at_ninety_percent() -> None:
+    problems = check(cu_hours=90)
+    assert any("compute" in p and "critical" in p for p in problems)
+    assert not any("compute" in p and "warning" in p for p in problems)
+
+
+def test_compute_over_the_cap_is_still_one_critical_problem() -> None:
+    problems = check(cu_hours=103.4)
+    assert [p for p in problems if p.startswith("compute")] == [
+        "compute critical: 103.4 of the 100 CU-hour cap (103%)"
+    ]
+
+
+def test_a_missing_compute_figure_skips_that_check() -> None:
+    assert check(cu_hours=None) == []
+
+
+def test_egress_stays_quiet_below_seventy_percent() -> None:
+    assert check(transfer_bytes=int(3.49 * db_health.GB)) == []
+
+
+def test_egress_warns_at_seventy_percent() -> None:
+    problems = check(transfer_bytes=int(3.5 * db_health.GB))
+    assert any("egress" in p and "warning" in p and "70%" in p for p in problems)
+
+
+def test_egress_is_critical_at_ninety_percent() -> None:
+    problems = check(transfer_bytes=int(4.5 * db_health.GB))
+    assert any("egress" in p and "critical" in p for p in problems)
+
+
+def test_a_missing_egress_figure_skips_that_check() -> None:
+    assert check(transfer_bytes=None) == []
+
+
 def test_main_prints_one_json_line_and_exits_zero(
     publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -121,6 +169,8 @@ def test_main_prints_one_json_line_and_exits_zero(
     assert json.loads(captured.out) == {
         "event": "db_health",
         "heartbeat": "configured",
+        "cu_hours": None,
+        "egress_gb": None,
         "problems": [],
     }
     assert "branch check skipped" in captured.err
@@ -162,11 +212,53 @@ def test_main_counts_branches_when_the_api_credentials_are_set(
         return 9
 
     monkeypatch.setattr(db_health, "_branch_count", fake_branch_count)
+    monkeypatch.setattr(db_health, "_project_usage", lambda *a: (1.0, 0))
     assert db_health.main([]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert any("branches" in p for p in payload["problems"])
     assert seen["api_key"] == "key"
     assert seen["project_id"] == "proj"
+
+
+def test_main_reports_usage_figures_and_passes_the_limits(
+    publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NEON_API_KEY", "key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "proj")
+    monkeypatch.setattr(
+        db_health, "_read_database", lambda dsn: ({"juliet": timedelta(hours=2)}, 10 * MB)
+    )
+    monkeypatch.setattr(db_health, "_branch_count", lambda *a: 2)
+    monkeypatch.setattr(db_health, "_project_usage", lambda *a: (74.0, 2 * db_health.GB))
+
+    # 74 of the default 100 CU-hour cap is 74%: past the warning line, below critical.
+    assert db_health.main([]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["cu_hours"] == 74.0
+    assert payload["egress_gb"] == 2.0
+    assert any("compute" in p and "warning" in p for p in payload["problems"])
+    assert not any("egress" in p for p in payload["problems"])
+
+
+def test_main_fails_when_a_configured_usage_check_fails(
+    publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NEON_API_KEY", "key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "proj")
+    monkeypatch.setattr(
+        db_health, "_read_database", lambda dsn: ({"juliet": timedelta(hours=2)}, 10 * MB)
+    )
+    monkeypatch.setattr(db_health, "_branch_count", lambda *a: 2)
+
+    def boom(*args: object) -> tuple[float, int]:
+        raise ValueError("unexpected project payload")
+
+    monkeypatch.setattr(db_health, "_project_usage", boom)
+    assert db_health.main([]) == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert any("usage" in p for p in payload["problems"])
+    assert "usage check failed" in captured.err
 
 
 def test_main_requires_the_publisher_dsn(
@@ -196,7 +288,16 @@ def test_main_fails_loudly_when_the_query_fails(
     assert "secret-pass" not in err
 
 
-@pytest.mark.parametrize("flag", ["--max-age-hours", "--max-branches", "--max-storage-mb"])
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--max-age-hours",
+        "--max-branches",
+        "--max-storage-mb",
+        "--max-cu-hours",
+        "--max-transfer-gb",
+    ],
+)
 def test_main_rejects_non_positive_limits(
     publisher_env: None, flag: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -218,11 +319,74 @@ def test_main_fails_when_a_configured_branch_check_fails(
         raise OSError("name resolution failed")
 
     monkeypatch.setattr(db_health, "_branch_count", boom)
+    monkeypatch.setattr(db_health, "_project_usage", lambda *a: (1.0, 0))
     assert db_health.main([]) == 1
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert any("branch" in p for p in payload["problems"])
     assert "branch check failed" in captured.err
+
+
+def test_project_usage_returns_cu_hours_and_egress_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    urls: list[str] = []
+
+    class Response:
+        def read(self) -> bytes:
+            return json.dumps(
+                {
+                    "project": {
+                        "compute_time_seconds": 4686,
+                        "data_transfer_bytes": 3985344,
+                    }
+                }
+            ).encode()
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request: Any, timeout: int) -> Response:
+        urls.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(db_health.urllib.request, "urlopen", fake_urlopen)
+    cu_hours, transfer = db_health._project_usage("key", "proj", "https://api.test/v2/")
+    assert urls == ["https://api.test/v2/projects/proj"]
+    assert cu_hours == pytest.approx(1.3017, abs=1e-4)
+    assert transfer == 3985344
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"project": None},
+        {"project": {"data_transfer_bytes": 0}},
+        {"project": {"compute_time_seconds": "4686"}},
+        {"project": {"compute_time_seconds": True}},
+        {"project": {"compute_time_seconds": 4686, "data_transfer_bytes": "1 GB"}},
+    ],
+)
+def test_project_usage_rejects_unusable_payloads(
+    monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any]
+) -> None:
+    class Response:
+        def read(self) -> bytes:
+            return json.dumps(payload).encode()
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(db_health.urllib.request, "urlopen", lambda request, timeout: Response())
+    with pytest.raises(ValueError):
+        db_health._project_usage("key", "proj", "https://api.test/v2")
 
 
 def test_branch_pagination_cursor_is_url_encoded(monkeypatch: pytest.MonkeyPatch) -> None:
