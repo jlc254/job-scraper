@@ -73,7 +73,9 @@ row or a residual-risk bullet in [`../verification-log.md`](../verification-log.
    Deletion is destructive and waits for explicit go-ahead.
 3. **One scheduled `daily.yml` run** after the above, kept green: the publish summary
    must print `"ok": true` and the health step `"problems": []`. This is acceptance
-   criterion 6 and cannot be produced from the repository.
+   criterion 6 and cannot be produced from the repository. A manual `workflow_dispatch`
+   of the health step on this branch already ran green with the real secrets (run
+   `48245508740`), so only the scheduled trigger is left.
 4. **Items 1, 4, and 20** — dashboard runtime role on `main`, real-login timeout
    enforcement, and alert delivery — each need a deploy, a reader credential, or an
    inbox outside the repo.
