@@ -30,7 +30,9 @@ from jobscraper.storage.rows import (
 from jobscraper.utils.cells import safe_cell
 from jobscraper.utils.errors import StorageError
 from jobscraper.utils.retry import (
+    MAX_TOTAL_SLEEP_S,
     RATE_LIMIT_ONLY,
+    READ_MAX_TOTAL_SLEEP_S,
     RETRYABLE_STATUS,
     call_with_retry,
     describe_sheets_error,
@@ -46,6 +48,7 @@ def _run[T](
     *,
     retry_statuses: frozenset[int] = RETRYABLE_STATUS,
     retry_transport: bool = True,
+    max_total_sleep: float = MAX_TOTAL_SLEEP_S,
 ) -> T:
     """Retry transient failures, then raise a StorageError that names the real cause.
 
@@ -58,6 +61,7 @@ def _run[T](
             func,
             retry_statuses=retry_statuses,
             retry_transport=retry_transport,
+            max_total_sleep=max_total_sleep,
         )
     except StorageError:
         raise
@@ -141,49 +145,64 @@ class GoogleSheetsStorage(Storage):
 
         try:
             book = call_with_retry(
-                "open the Sheet", lambda: gspread.authorize(creds).open_by_key(sheet_id)
+                "open the Sheet",
+                lambda: gspread.authorize(creds).open_by_key(sheet_id),
+                max_total_sleep=READ_MAX_TOTAL_SLEEP_S,
             )
         except Exception as exc:  # noqa: BLE001 - third-party errors vary
             raise StorageError(f"could not open the Sheet: {describe_sheets_error(exc)}") from exc
 
+        # One metadata read resolves every tab. gspread's book.worksheet(title)
+        # re-fetches the spreadsheet on each call, and four of those per profile
+        # were enough to exhaust the per-minute read quota before any real work.
+        tabs = _run(
+            "open tabs",
+            lambda: {ws.title: cast(Worksheet, ws) for ws in book.worksheets()},
+            max_total_sleep=READ_MAX_TOTAL_SLEEP_S,
+        )
+
         def find_tab(title: str) -> Worksheet | None:
-            try:
-                return cast(Worksheet, book.worksheet(title))
-            except gspread.WorksheetNotFound:
-                return None
+            return tabs.get(title)
 
         def create_tab(title: str, cols: int) -> Worksheet:
             try:
-                return cast(Worksheet, book.add_worksheet(title=title, rows=1000, cols=cols))
+                ws = cast(Worksheet, book.add_worksheet(title=title, rows=1000, cols=cols))
+                tabs[title] = ws
+                return ws
             except Exception:
                 # A create can land even when its response was lost: re-check before replaying.
-                existing = find_tab(title)
+                existing = {ws.title: cast(Worksheet, ws) for ws in book.worksheets()}.get(title)
                 if existing is not None:
+                    tabs[title] = existing
                     return existing
                 raise
 
         def tab(title: str, *, cols: int = 20) -> Worksheet:
-            found = _run(f"open tab {title}", lambda: find_tab(title))
+            found = find_tab(title)
             if found is not None:
                 return found
             return _run(f"create tab {title}", lambda: create_tab(title, cols))
 
         jobs_ws = tab("Jobs", cols=max(20, len(JOBS_HEADERS)))
-        storage = cls(
+        return cls(
             jobs_ws,
             tab("Runs"),
             tab("Excluded"),
             tab("Health"),
             book=book,
         )
-        storage._ensure_headers(JOBS_HEADERS, jobs_ws)
-        return storage
 
     # -- reading ------------------------------------------------------------
 
     def _read(self, *, retry: bool = True) -> tuple[list[str], list[list[str]]]:
         values = (
-            _run("read jobs", self._jobs.get_all_values) if retry else self._jobs.get_all_values()
+            _run(
+                "read jobs",
+                self._jobs.get_all_values,
+                max_total_sleep=READ_MAX_TOTAL_SLEEP_S,
+            )
+            if retry
+            else self._jobs.get_all_values()
         )
         if not values:
             return [], []
@@ -194,7 +213,12 @@ class GoogleSheetsStorage(Storage):
         headers = self._headers_cache.get(ws.id)
         if headers is None:
             headers = [
-                h.strip() for h in _run(f"headers:{ws.title} read", lambda: ws.row_values(1))
+                h.strip()
+                for h in _run(
+                    f"headers:{ws.title} read",
+                    lambda: ws.row_values(1),
+                    max_total_sleep=READ_MAX_TOTAL_SLEEP_S,
+                )
             ]
 
         missing = [h for h in wanted if h not in headers]
@@ -311,7 +335,11 @@ class GoogleSheetsStorage(Storage):
     def load_excluded_ids(self) -> set[str]:
         if self._excluded is None:
             return set()
-        values = _run("read excluded", self._excluded.get_all_values)
+        values = _run(
+            "read excluded",
+            self._excluded.get_all_values,
+            max_total_sleep=READ_MAX_TOTAL_SLEEP_S,
+        )
         if not values or "job_id" not in values[0]:
             return set()
         col = [h.strip() for h in values[0]].index("job_id")
@@ -345,7 +373,11 @@ class GoogleSheetsStorage(Storage):
 
     @staticmethod
     def _values(ws: Worksheet) -> tuple[list[str], list[list[str]]]:
-        values = _run(f"read {ws.title}", ws.get_all_values)
+        values = _run(
+            f"read {ws.title}",
+            ws.get_all_values,
+            max_total_sleep=READ_MAX_TOTAL_SLEEP_S,
+        )
         return ([h.strip() for h in values[0]], values[1:]) if values else ([], [])
 
     def load_table(self, table: str) -> list[dict[str, str]]:

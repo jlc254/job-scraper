@@ -12,7 +12,9 @@ from jobscraper.utils.retry import (
     MAX_DESCRIPTION_CHARS,
     MAX_RETRY_AFTER_S,
     MAX_TOTAL_SLEEP_S,
+    QUOTA_DELAYS_S,
     RATE_LIMIT_ONLY,
+    READ_MAX_TOTAL_SLEEP_S,
     RETRYABLE_STATUS,
     call_with_retry,
     describe_sheets_error,
@@ -286,6 +288,96 @@ def test_total_sleep_is_capped():
         call_with_retry("read", op, attempts=10, sleep=sleeps.append, rng=random.Random(0))
     assert sum(sleeps) <= MAX_TOTAL_SLEEP_S
     assert len(sleeps) < 9
+
+
+def test_a_quota_429_waits_for_the_per_minute_window():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise FakeAPIError(
+                429,
+                "Quota exceeded for quota metric 'Read requests'",
+                status="RESOURCE_EXHAUSTED",
+            )
+        return "ok"
+
+    assert call_with_retry("read", op, sleep=sleeps.append, rng=random.Random(0)) == "ok"
+    assert len(sleeps) == 1
+    assert sleeps[0] >= QUOTA_DELAYS_S[0]
+
+
+def test_a_quota_429_still_honours_retry_after():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise FakeAPIError(
+                429,
+                "Quota exceeded",
+                status="RESOURCE_EXHAUSTED",
+                retry_after="20",
+            )
+        return "ok"
+
+    assert call_with_retry("read", op, sleep=sleeps.append) == "ok"
+    assert sleeps == [20.0]
+
+
+def test_a_generic_429_keeps_the_short_backoff():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise FakeAPIError(429)
+        return "ok"
+
+    assert call_with_retry("read", op, sleep=sleeps.append, rng=random.Random(0)) == "ok"
+    assert sleeps[0] < QUOTA_DELAYS_S[0]
+
+
+def test_a_read_budget_outlasts_one_quota_window():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        if len(calls) < 4:
+            raise FakeAPIError(429, "Quota exceeded", status="RESOURCE_EXHAUSTED")
+        return "ok"
+
+    assert (
+        call_with_retry(
+            "read",
+            op,
+            sleep=sleeps.append,
+            rng=random.Random(0),
+            max_total_sleep=READ_MAX_TOTAL_SLEEP_S,
+        )
+        == "ok"
+    )
+    assert len(sleeps) == 3
+    assert sum(sleeps) > MAX_TOTAL_SLEEP_S
+
+
+def test_the_default_budget_still_bounds_quota_waits():
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def op() -> str:
+        calls.append(1)
+        raise FakeAPIError(429, "Quota exceeded", status="RESOURCE_EXHAUSTED")
+
+    with pytest.raises(FakeAPIError):
+        call_with_retry("read", op, sleep=sleeps.append, rng=random.Random(0))
+    assert sum(sleeps) <= MAX_TOTAL_SLEEP_S
+    assert len(sleeps) < DEFAULT_ATTEMPTS
 
 
 def test_description_names_status_reason_and_message():

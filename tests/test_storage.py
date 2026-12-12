@@ -51,12 +51,14 @@ class FakeWorksheet:
         self.update_errors: list[Exception] = []
         self.batch_errors: list[Exception] = []
         self.read_calls = 0
+        self.row_values_calls = 0
         self.append_calls = 0
         self.update_calls = 0
         self.batch_calls = 0
         self.spreadsheet = FakeSpreadsheet(self)
 
     def row_values(self, index: int) -> list[Any]:
+        self.row_values_calls += 1
         return list(self.values[index - 1]) if len(self.values) >= index else []
 
     def resize(self, rows: int | None = None, cols: int | None = None) -> None:
@@ -116,9 +118,19 @@ class FakeBook:
 
     def __init__(self) -> None:
         self.sheets: list[FakeWorksheet] = []
+        self.worksheets_calls = 0
+        self.worksheet_calls = 0
 
     def worksheets(self) -> list[FakeWorksheet]:
+        self.worksheets_calls += 1
         return list(self.sheets)
+
+    def worksheet(self, title: str) -> FakeWorksheet:
+        self.worksheet_calls += 1
+        for ws in self.sheets:
+            if ws.title == title:
+                return ws
+        raise KeyError(title)
 
     def add_worksheet(self, title: str, rows: int, cols: int) -> FakeWorksheet:
         ws = FakeWorksheet(title=title)
@@ -355,6 +367,60 @@ def test_delete_re_resolves_rows_when_a_retry_follows_a_reorder():
     store = GoogleSheetsStorage(ws)
     assert store.delete_rows("jobs", "job_id", {"a"}) == 1
     assert [r[0] for r in ws.values[1:]] == ["b"]
+
+
+def test_load_table_reads_the_header_from_get_all_values():
+    ws = FakeWorksheet([["job_id", "title"], ["a", "b"]])
+    store = GoogleSheetsStorage(ws)
+    assert store.load_table("jobs") == [{"job_id": "a", "title": "b"}]
+    assert ws.row_values_calls == 0
+
+
+def test_from_env_lists_tabs_once_and_defers_the_header_read(monkeypatch):
+    import base64
+    import json
+    import sys
+    import types
+
+    class FakeCredentials:
+        @classmethod
+        def from_service_account_info(cls, info, scopes):
+            return object()
+
+    service_account = types.ModuleType("google.oauth2.service_account")
+    service_account.Credentials = FakeCredentials  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google.oauth2.service_account", service_account)
+
+    class OpenBook(FakeBook):
+        def open_by_key(self, key):
+            return self
+
+    book = OpenBook()
+    for title in ("Jobs", "Runs", "Excluded", "Health"):
+        book.add_worksheet(title, 1000, 20)
+
+    gspread = types.ModuleType("gspread")
+    gspread.authorize = lambda creds: book  # type: ignore[attr-defined]
+    gspread.WorksheetNotFound = type("WorksheetNotFound", (Exception,), {})  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gspread", gspread)
+
+    encoded = base64.b64encode(json.dumps({"type": "service_account"}).encode()).decode()
+    environ = {
+        "GOOGLE_SERVICE_ACCOUNT_JSON_B64": encoded,
+        "GOOGLE_SHEET_ID_JULIET": "sheet-123",
+    }
+
+    store = GoogleSheetsStorage.from_env(environ)
+
+    # One metadata read to resolve every tab, and no per-title lookup.
+    assert book.worksheets_calls == 1
+    assert book.worksheet_calls == 0
+    # The header is not read until a write needs it.
+    assert store._jobs.row_values_calls == 0  # noqa: SLF001
+
+    store.append_jobs([make_job()])
+    assert store._jobs.row_values_calls == 1  # noqa: SLF001
+    assert store._jobs.values[0] == JOBS_HEADERS  # noqa: SLF001
 
 
 def test_from_env_surfaces_the_inner_cause(monkeypatch):

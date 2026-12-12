@@ -23,6 +23,10 @@ DEFAULT_ATTEMPTS = 4
 BASE_DELAY_S = 2.0
 MAX_RETRY_AFTER_S = 60.0
 MAX_TOTAL_SLEEP_S = 90.0
+# A per-minute quota window needs a wait measured in tens of seconds, not 2/4/8 s.
+QUOTA_DELAYS_S = (30.0, 45.0, 60.0)
+# Reads are idempotent, so they may spend more wall clock than a write retry.
+READ_MAX_TOTAL_SLEEP_S = 180.0
 MAX_DESCRIPTION_CHARS = 300
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 RATE_LIMIT_ONLY = frozenset({429})
@@ -128,10 +132,37 @@ def _retry_after(exc: BaseException) -> float | None:
         return _retry_after(cause) if cause is not None else None
 
 
+_QUOTA_SIGNATURES = frozenset(
+    {"resource_exhausted", "ratelimitexceeded", "userratelimitexceeded", "quotaexceeded"}
+)
+
+
+def _is_quota_exhausted(exc: BaseException) -> bool:
+    """Whether a 429 is a quota/rate window rather than a short-lived throttle."""
+    status = http_status(exc)
+    cause = _cause(exc)
+    if status is None and cause is not None:
+        status = http_status(cause)
+    if status != 429:
+        return False
+    tokens = _error_reasons(getattr(exc, "error", None))
+    if cause is not None:
+        tokens += _error_reasons(getattr(cause, "error", None))
+    if {token.casefold().replace(" ", "_") for token in tokens} & _QUOTA_SIGNATURES:
+        return True
+    message = str(exc).casefold()
+    if cause is not None:
+        message = f"{message} {cause}".casefold()
+    return "quota" in message or "resource exhausted" in message
+
+
 def _delay(attempt: int, exc: BaseException, rng: random.Random) -> float:
     hinted = _retry_after(exc)
     if hinted is not None:
         return hinted
+    if _is_quota_exhausted(exc):
+        index = min(attempt - 1, len(QUOTA_DELAYS_S) - 1)
+        return QUOTA_DELAYS_S[index] + rng.uniform(0.0, 1.0)
     return float(BASE_DELAY_S * 2 ** (attempt - 1) + rng.uniform(0.0, 1.0))
 
 
@@ -144,6 +175,7 @@ def call_with_retry[T](
     retry_transport: bool = True,
     sleep: Callable[[float], None] | None = None,
     rng: random.Random | None = None,
+    max_total_sleep: float = MAX_TOTAL_SLEEP_S,
 ) -> T:
     """Call `func`, retrying transient failures with exponential backoff plus jitter.
 
@@ -162,7 +194,7 @@ def call_with_retry[T](
             ):
                 raise
             delay = _delay(attempt, exc, generator)
-            if slept + delay > MAX_TOTAL_SLEEP_S:
+            if slept + delay > max_total_sleep:
                 raise
             log.warning(
                 "retrying %s after a transient failure: %s",
