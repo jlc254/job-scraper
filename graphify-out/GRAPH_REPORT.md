@@ -1,17 +1,17 @@
-# Graph Report - job-scraper  (2026-12-09)
+# Graph Report - job-scraper  (2026-12-12)
 
 ## Corpus Check
-- 263 files · ~259,830 words
+- 263 files · ~261,074 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 13 file(s) not represented in the graph (top: (none) 5, .example 2, .in 2)
 
 ## Summary
-- 3310 nodes · 6741 edges · 229 communities (192 shown, 24 thin omitted)
-- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 423 edges (avg confidence: 0.92)
+- 3327 nodes · 6789 edges · 212 communities (174 shown, 25 thin omitted)
+- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 430 edges (avg confidence: 0.92)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `26d427c0`
+- Built from commit: `11442115`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -24,7 +24,7 @@
 - HttpClient
 - google_sheets.py
 - SQLiteStorage
-- load_runtime_settings
+- Worksheet
 - Managed Better Auth: implement login
 - PostgreSQL Audit Remediation Implementation Plan
 - test_security_checklist.py
@@ -39,10 +39,10 @@
 - test_workflows.py
 - dedupe.py
 - test_verify_vercel_project.py
-- notify.py
+- test_captured_fixtures.py
 - Neon
-- StorageError
-- models/__init__.py
+- FakeWorksheet
+- himalayas.py
 - cli.py
 - make_job
 - TelegramNotifier
@@ -69,7 +69,7 @@
 - Job Scraper: Complete Guide
 - Looker Studio dashboard
 - Phase 8 notes: Looker Studio dashboard
-- test_retention.py
+- .to_job
 - 07. Reliability and Monitoring
 - 13. Neon Database, Migration and Publish Command
 - graphify reference: query, path, explain
@@ -102,18 +102,17 @@
 - Lakebase Postgres
 - NeonError
 - Semantic Vector Search
-- PostgresStorage
 - compilerOptions
 - run_publish
 - test_http.py
 - build_rows
 - test_phase3.py
-- filters.py
+- settings.py
 - Postgres Egress Optimizer
 - 11. Coding Standards
 - NeonPublisher
 - Neon publish: wiring it into the repo
-- Worksheet
+- StorageError
 - Neon Object Storage
 - 15. Multi-profile
 - Client-side reactivity
@@ -122,20 +121,16 @@
 - neon
 - test_dashboard.py
 - next-env.d.ts
-- output.py
+- models/__init__.py
 - _NeonHandler
 - Server-side rendering
-- load_scoring
 - [id]/page.tsx
 - neon-postgres/SKILL.md
-- build_digest
 - app/page.tsx
 - Managing Lakebase Search with Drizzle
 - Claimable Neon
-- DashboardTable
 - queries.ts
 - Stub
-- test_skill_guards.py
 - Full-Text Search with BM25 Ranking
 - Setup Flow
 - Troubleshooting and Neon-Specific Performance
@@ -151,14 +146,11 @@
 - Role verification — which role does the production dashboard authenticate as?
 - verify_vercel_project.sh
 - Defining queries
-- config.py
-- settings.py
 - Sentry (errors, logs, and traces)
 - Neon Realtime
 - FakeNotifier
 - create_db_audit_issues.sh
 - Production hardening for Neon Functions
-- Scorer
 - Mastra agents with Mastra Studio observability
 - Shipping native binaries with a Function
 - Server-sent events (SSE) on Neon Functions
@@ -172,7 +164,6 @@
 - Profile Switch Visibility Investigation Report
 - 2026-10-26-widen-community-profile.md
 - DB Audit W1 — Secret Scanning, Preview Sweep, Weekly Verified Backup Implementation Plan
-- calibrate.py
 - SchemaError
 - PostgreSQL Audit — job-scraper (Neon Free Tier)
 - Security
@@ -193,21 +184,14 @@
 - 08. Security
 - neon_branch_sweep.sh
 - Clock
-- check_source
 - test_db_health.py
-- build_parser
-- brief.py
 - db_dump.sh
-- FakeBook
 - Lakebase Postgres Branching
 - publish_cli.py
-- SourceRun
 - timedelta
 - conftest.py
 - Timeout baseline — role ceilings for `jobs_reader` and `jobs_publisher`
-- logging.py
 - db_health.py
-- test_helpers.py
 - Postgres Egress Optimizer
 - test_branch_pagination_cursor_is_url_encoded
 - neon/SKILL.md
@@ -223,7 +207,6 @@
 - Reset from Parent
 - Step 3: Fix
 - _TextExtractor
-- fixture
 - Schema
 - E. Roadmap
 - Monitoring
@@ -234,20 +217,18 @@
 - publisher_env
 
 ## God Nodes (most connected - your core abstractions)
-1. `FakeAPIError` - 59 edges
+1. `FakeAPIError` - 69 edges
 2. `StorageError` - 55 edges
-3. `GoogleSheetsStorage` - 52 edges
-4. `SQLiteStorage` - 44 edges
-5. `make_job()` - 44 edges
-6. `FakeWorksheet` - 44 edges
+3. `GoogleSheetsStorage` - 54 edges
+4. `FakeWorksheet` - 46 edges
+5. `make_job()` - 45 edges
+6. `SQLiteStorage` - 44 edges
 7. `HttpClient` - 42 edges
 8. `Storage` - 38 edges
 9. `ConfigError` - 36 edges
 10. `make_app()` - 36 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `test_default_settings_match_the_plan()` --uses--> `HealthSettings`  [INFERRED]
-  tests/test_health.py → src/jobscraper/utils/health.py
 - `test_redaction_filter()` --uses--> `RedactionFilter`  [INFERRED]
   tests/test_helpers.py → src/jobscraper/utils/logging.py
 - `_load_entries()` --indirect_call--> `profile()`  [INFERRED]
@@ -256,47 +237,49 @@
   src/jobscraper/cli.py → tests/test_matching.py
 - `test_settings_defaults_and_errors()` --uses--> `ConfigError`  [INFERRED]
   tests/test_matching.py → src/jobscraper/config.py
+- `test_bad_settings_fail_fast_with_a_clear_message()` --uses--> `ConfigError`  [INFERRED]
+  tests/test_runtime_settings.py → src/jobscraper/config.py
 
 ## Import Cycles
 - None detected.
 
-## Communities (229 total, 24 thin omitted)
+## Communities (212 total, 25 thin omitted)
 
 ### Community 0 - "test_notifications.py"
-Cohesion: 0.21
-Nodes (23): Any, mock, parametrize, row(), test_detailed_report_only_when_a_source_has_problems(), test_job_block_follows_the_doc_04_layout(), test_job_block_variants(), test_many_jobs_split_into_messages_of_ten_without_repeats() (+15 more)
+Cohesion: 0.16
+Nodes (30): applied(), due_ids(), Any, mock, parametrize, row(), test_detailed_report_only_when_a_source_has_problems(), test_empty_digest_only_in_the_morning_or_when_something_is_wrong() (+22 more)
 
 ### Community 1 - "test_matching.py"
-Cohesion: 0.16
-Nodes (36): factor(), job(), Any, parametrize, test_action_apply_now_when_deadline_close(), test_bonus_in_a_sentence_is_not_a_heading(), test_breakdown_is_json_serialisable_and_versioned(), test_custom_filter_config_replaces_defaults() (+28 more)
+Cohesion: 0.09
+Nodes (54): _breakdown(), _bullets(), find_row(), Any, Markdown job brief for CV and cover-letter help (FR-10). Built from the stored…, Exact job_id, or a unique prefix., render_brief(), persist() (+46 more)
 
 ### Community 2 - "scorer.py"
-Cohesion: 0.13
-Nodes (23): field_validator, build_checklist(), build_explanation(), Explanation, Job, Gaps and recommendations (doc 06): transferable strengths, action, checklist., One primary action by rule, then advisories that must not be hidden by it., FR-9: for Top and Strong matches only. (+15 more)
+Cohesion: 0.10
+Nodes (29): field_validator, build_checklist(), build_explanation(), Explanation, Job, Gaps and recommendations (doc 06): transferable strengths, action, checklist., One primary action by rule, then advisories that must not be hidden by it., FR-9: for Top and Strong matches only. (+21 more)
 
 ### Community 3 - "ConfigError"
-Cohesion: 0.12
-Nodes (36): ConfigError, Exception, Config file missing or invalid. Fail fast with a clear message., _check_unique(), enabled_profiles(), _entry(), legacy_profile(), load_profiles() (+28 more)
+Cohesion: 0.08
+Nodes (53): ConfigError, load_sources(), Exception, Path, Config file missing or invalid. Fail fast with a clear message., Read and validate sources.yaml., _check_unique(), enabled_profiles() (+45 more)
 
 ### Community 4 - "runner.py"
 Cohesion: 0.08
-Nodes (32): gate_reason(), One entry under `sources:` in sources.yaml., Return why a source may not run, or None when it passes the gate., SourceConfig, default_client_factory(), ClientFactory, datetime, Job (+24 more)
+Nodes (48): cmd_sources_check(), gate_reason(), BaseModel, Config loading and the source gate (doc 03)., One entry under `sources:` in sources.yaml., Return why a source may not run, or None when it passes the gate., SourceConfig, SourcesFile (+40 more)
 
 ### Community 5 - "HttpClient"
 Cohesion: 0.07
-Nodes (37): RobotFileParser, WeWorkRemotelyAdapter, BlockedError, FetchError, NotFoundError, RateLimitedError, Exception types. Each maps to one source status in the runner., HTTP 401/403. Never retried, never worked around. (+29 more)
+Nodes (39): RobotFileParser, Telegram Bot API notifier. Plain text only, sent to one configured chat (doc…, Return raw records. May raise a FetchError subclass., WeWorkRemotelyAdapter, BlockedError, FetchError, NotFoundError, RateLimitedError (+31 more)
 
 ### Community 6 - "google_sheets.py"
-Cohesion: 0.12
-Nodes (22): ExcludedRecord, BaseModel, What the dedupe step needs to know about a job already in storage., A job removed by a hard filter, kept in the Excluded tab as an audit trail., StoredJob, Google Sheets backend (D3). Columns are addressed by header name, never…, Postgres backend for local development. Same column rules as the Sheet.…, excluded_to_row() (+14 more)
+Cohesion: 0.05
+Nodes (52): csv_value(), DashboardTable, Any, datetime, Dashboard tables: tidy, typed copies of the Sheet data for Looker Studio (Data…, Days since 1899-12-30, the day-count Google Sheets uses for dates and times., A cell value for a RAW Sheets write: blanks as "", dates as serials, text made…, A cell value for a CSV export: ISO dates, true/false, formula-safe text. (+44 more)
 
 ### Community 7 - "SQLiteStorage"
 Cohesion: 0.10
 Nodes (27): Job scraper: finds customer-care jobs from permitted sources., Any, Job, Path, Validate table name against the whitelist and return the safe name., Simulate the owner editing a user column in the Sheet., SQLiteStorage, env() (+19 more)
 
-### Community 8 - "load_runtime_settings"
-Cohesion: 0.14
-Nodes (25): _older_than(), plan_retention(), datetime, Retention (FR-13, doc 03): remove what has aged out, never touch what the owner…, Plan from the stored tables and, unless dry_run, apply. Raises StorageError on…, Unreadable or empty timestamps are never treated as old, so nothing is deleted…, RetentionPlan, RetentionSettings (+17 more)
+### Community 8 - "Worksheet"
+Cohesion: 0.16
+Nodes (4): Protocol, Any, The slice of gspread.Worksheet this module uses., Worksheet
 
 ### Community 9 - "Managed Better Auth: implement login"
 Cohesion: 0.08
@@ -307,8 +290,8 @@ Cohesion: 0.06
 Nodes (30): Global Constraints, PostgreSQL Audit Remediation Implementation Plan, Review Focus, Rollback notes, Sequencing and independence, Task 10: Assert post-publish consistency and emit a machine-readable summary, Task 11: Freshness, size, and branch-cap health checks, Task 12: A migration runner that records checksums (+22 more)
 
 ### Community 11 - "test_security_checklist.py"
-Cohesion: 0.20
-Nodes (8): capture_logs(), stop(), Any, mock, Machine-checkable items from the doc 08 pre-deployment checklist. Items that…, test_a_fake_api_key_never_appears_in_logs_or_errors(), test_a_fake_telegram_token_never_appears_in_logs_or_errors(), test_redaction_catches_a_token_pasted_into_a_message()
+Cohesion: 0.11
+Nodes (15): LogRecord, JsonFormatter, Strips query strings, tokens and registered secret values from messages., One JSON object per line. Extra context goes in `ctx`., Configure the root logger once. Logs go to stderr so stdout stays clean., RedactionFilter, setup_logging(), capture_logs() (+7 more)
 
 ### Community 12 - "Lakebase Postgres Branching"
 Cohesion: 0.08
@@ -319,8 +302,8 @@ Cohesion: 0.07
 Nodes (28): 0. Quick answers, A1. How filtering works, A2. Change filters with config only, A3. Soft preferences (no code), A4. Add a new kind of hard filter (recipe), A5. Other filter ideas, A6. After you change a filter, A7. Searching a different type of job entirely (+20 more)
 
 ### Community 14 - "digest.py"
-Cohesion: 0.17
-Nodes (22): clean(), format_job(), has_problems(), _posted(), datetime, Build the Telegram digest and follow-up reminders from stored rows (doc 04, doc…, Unnotified Top and Strong jobs, plus up to `max_potential` recent Potential…, One safe line: no control or bidi characters, collapsed whitespace, length-… (+14 more)
+Cohesion: 0.14
+Nodes (30): Batch, build_digest(), clean(), DigestConfig, due_follow_ups(), format_follow_ups(), format_job(), has_problems() (+22 more)
 
 ### Community 15 - "package.json"
 Cohesion: 0.04
@@ -335,8 +318,8 @@ Cohesion: 0.08
 Nodes (22): 1. Find your Source IDs, 1. Using a Virtual Environment (Highly Recommended), 2. Installing Dependencies, 2. Run a Single Source, 3. Configuration, 3. How to Verify the Data, 🛠 Detailed Setup Steps, Installation & Setup Guide (+14 more)
 
 ### Community 18 - "test_health.py"
-Cohesion: 0.11
-Nodes (43): How a source ended a run (doc 07)., SourceStatus, alert_text(), _by_source(), evaluate_health(), Finding, format_health_table(), needs_attention() (+35 more)
+Cohesion: 0.06
+Nodes (73): _older_than(), plan_retention(), datetime, Retention (FR-13, doc 03): remove what has aged out, never touch what the owner…, Plan from the stored tables and, unless dry_run, apply. Raises StorageError on…, Unreadable or empty timestamps are never treated as old, so nothing is deleted…, RetentionPlan, RetentionSettings (+65 more)
 
 ### Community 19 - "servers"
 Cohesion: 0.20
@@ -347,40 +330,40 @@ Cohesion: 0.12
 Nodes (32): load(), Any, parametrize, Path, Static checks that keep the workflows inside the rules in docs 08, 09 and 11.…, _requirement_blocks(), steps(), test_checkout_does_not_persist_credentials() (+24 more)
 
 ### Community 21 - "dedupe.py"
-Cohesion: 0.07
-Nodes (37): Counter, _is_location_segment(), normalize_company(), normalize_title(), Lowercase, drop bracketed text, location suffixes, punctuation and level noise., Lowercase, remove punctuation and trailing legal suffixes., fingerprint(), normalize_job() (+29 more)
+Cohesion: 0.09
+Nodes (33): classify_location(), _is_location_segment(), LocationInfo, normalize_company(), normalize_title(), Pure normalization helpers for titles, companies and locations (doc 05). No…, Lowercase, drop bracketed text, location suffixes, punctuation and level noise., Lowercase, remove punctuation and trailing legal suffixes. (+25 more)
 
 ### Community 22 - "test_verify_vercel_project.py"
 Cohesion: 0.13
 Nodes (56): list, MakeApp, _EnvHandler, FlatEnvList, make_app(), preview_env_vars(), preview_secrets_env(), project() (+48 more)
 
-### Community 23 - "notify.py"
-Cohesion: 0.36
-Nodes (6): Digest, deliver_digest(), Delivery, datetime, Send a planned digest and mark what was delivered, so nothing is sent twice…, Send one message at a time and mark its rows straight after it is delivered. If…
+### Community 23 - "test_captured_fixtures.py"
+Cohesion: 0.40
+Nodes (4): Any, parametrize, Contract tests against REAL saved responses (doc 11). Create the fixtures with…, test_adapter_still_understands_the_real_response()
 
 ### Community 24 - "Neon"
 Cohesion: 0.14
 Nodes (14): Architecture: How to Use Neon, Backend Primitives, Branch-First Dev Flow, Checkout, `neon.ts`, and local env files, Choosing the Right Skill, Convert an app onto Neon, Installing and Updating Skills, Manage Neon Resources (+6 more)
 
-### Community 25 - "StorageError"
-Cohesion: 0.09
-Nodes (35): JobUpdate, Changes to system-owned columns of an existing row. Never user columns., GoogleSheetsStorage, Rewrite each Dash_* tab completely. Looker Studio reads one worksheet per data…, Storage unreachable, over quota, or asked to break an ownership rule., StorageError, test_writing_dashboard_tabs_needs_the_spreadsheet_handle(), test_sheet_marks_rows_appended_in_the_same_run() (+27 more)
-
-### Community 26 - "models/__init__.py"
+### Community 25 - "FakeWorksheet"
 Cohesion: 0.07
-Nodes (59): EmploymentType, ExperienceLevel, Job, make_job_id(), Pydantic models shared by adapters, runner and (later) storage., Per-source outcome recorded by the runner (doc 04)., Stable ID: first 12 hex of sha1(source + source_job_id) (doc 05)., One unmapped record exactly as the source returned it. (+51 more)
+Nodes (34): Dash_Jobs is formatted on the first pass, then deleted before the replay., TabVanishesBeforeRetryBook, test_sheet_marks_rows_appended_in_the_same_run(), test_sheet_deletes_by_key_in_one_batched_request_and_keeps_other_rows(), FakeBook, FakeSpreadsheet, FakeWorksheet, Any (+26 more)
+
+### Community 26 - "himalayas.py"
+Cohesion: 0.08
+Nodes (50): make_job_id(), Stable ID: first 12 hex of sha1(source + source_job_id) (doc 05)., One unmapped record exactly as the source returned it., RawJob, geo_eligibility(), Eligibility for sources that only list remote jobs (Jobicy, We Work Remotely).…, clean_str(), html_to_text() (+42 more)
 
 ### Community 27 - "cli.py"
-Cohesion: 0.12
-Nodes (37): CLI entry point: python main.py run --dry-run --no-notify, build_storage(), cmd_brief(), cmd_calibrate(), cmd_cleanup(), cmd_dashboard(), cmd_health(), cmd_publish() (+29 more)
+Cohesion: 0.07
+Nodes (61): ArgumentParser, Counter, CLI entry point: python main.py run --dry-run --no-notify, _add_profile_args(), _add_settings_arg(), _add_storage_args(), build_parser(), build_storage() (+53 more)
 
 ### Community 28 - "make_job"
-Cohesion: 0.24
-Nodes (17): later(), make_job(), Any, datetime, Job, A normalized Job with sensible defaults. Override any field., run(), test_cross_source_fingerprint_merges_and_prefers_employer_domain() (+9 more)
+Cohesion: 0.16
+Nodes (23): later(), make_job(), Any, datetime, Job, A normalized Job with sensible defaults. Override any field., Any, parametrize (+15 more)
 
 ### Community 29 - "TelegramNotifier"
-Cohesion: 0.10
-Nodes (19): Client, cmd_notify_test(), Notifier, ABC, Notifier interface (D17). A second channel is a new file that implements this., Deliver plain-text messages in order. Never raises for delivery problems., Deliver one short alert. Returns whether it was delivered., _describe() (+11 more)
+Cohesion: 0.14
+Nodes (13): Client, cmd_notify_test(), _describe(), _Permanent, Exception, Response, Telegram's own error text and retry_after, if the body is the expected JSON., Do not retry: bad token, blocked bot, unknown chat, rejected message. (+5 more)
 
 ### Community 30 - "Neon Functions"
 Cohesion: 0.09
@@ -395,8 +378,8 @@ Cohesion: 0.12
 Nodes (26): activeFilterCount(), clamp(), clampLimit(), DEFAULT_TIERS, Filters, first(), FOUND_OPTIONS, int() (+18 more)
 
 ### Community 33 - "test_publish.py"
-Cohesion: 0.14
-Nodes (27): dropped(), one(), parametrize, Unit tests for publish.py and publish_cli.py (no network, no psycopg)., test_age_rule_and_keep_statuses(), seen(), test_bad_first_seen_dropped(), test_bad_urls_dropped() (+19 more)
+Cohesion: 0.15
+Nodes (29): dropped(), make_row(), one(), parametrize, Unit tests for publish.py and publish_cli.py (no network, no psycopg)., test_age_rule_and_keep_statuses(), test_bad_first_seen_dropped(), test_bad_urls_dropped() (+21 more)
 
 ### Community 34 - "test_pin_actions.py"
 Cohesion: 0.26
@@ -423,8 +406,8 @@ Cohesion: 0.18
 Nodes (11): 11. What each phase handled, Open items carried forward, Phase 1: Requirements and source research, Phase 2: Prototype with the safest sources, Phase 3: Normalization, duplicates, storage, more sources, Phase 4: Matching and scoring, Phase 5: Notifications, Phase 6: Scheduling on GitHub Actions (+3 more)
 
 ### Community 40 - "Storage"
-Cohesion: 0.10
-Nodes (12): ABC, Job, Storage interface (doc 04). Backends never score, filter or notify., Everything dedupe needs about jobs already stored., Append new rows. Never overwrites existing rows., Update system-owned columns of existing rows. User columns are never written., Record one row in the Runs tab., Record jobs removed by hard filters (audit trail, kept 30 days). (+4 more)
+Cohesion: 0.06
+Nodes (23): build_from_storage(), Rebuild every Dash_* table from the stored data and write them. Raises…, refresh_dashboard(), Digest, deliver_digest(), Delivery, datetime, Send a planned digest and mark what was delivered, so nothing is sent twice… (+15 more)
 
 ### Community 42 - "Phase 7 notes: monitoring and reliability hardening"
 Cohesion: 0.20
@@ -470,10 +453,6 @@ Nodes (7): How the data gets there, Looker Studio dashboard, Step 1: create one 
 Cohesion: 0.25
 Nodes (7): Decisions to confirm, Phase 8 notes: Looker Studio dashboard, Privacy, Setup (once), Still optional (not built), What I could and could not do, What was verified, and what was not
 
-### Community 53 - "test_retention.py"
-Cohesion: 0.32
-Nodes (12): ago(), job_row(), plan(), stored(), test_a_plan_that_deletes_most_of_the_sheet_is_blocked(), test_dry_run_and_blocked_plans_change_nothing(), test_jobs_not_seen_for_a_week_become_inactive_once(), test_logs_and_audit_rows_use_their_own_ages() (+4 more)
-
 ### Community 54 - "07. Reliability and Monitoring"
 Cohesion: 0.29
 Nodes (6): 07. Reliability and Monitoring, Failure handling, Logging, Per-source status, Run report (sent to Telegram and stored in the Runs tab), Testing strategy
@@ -503,8 +482,8 @@ Cohesion: 0.40
 Nodes (5): 8. Running it day to day, Common jobs, Daily (about 5 minutes), Weekly (about 15 minutes), What an alert means and what to do
 
 ### Community 61 - "load_fixture"
-Cohesion: 0.19
-Nodes (27): Run every enabled, verified source. One source failing never stops the rest., run_sources(), RunOutcome, load_fixture(), Any, factory(), Any, mock (+19 more)
+Cohesion: 0.15
+Nodes (32): ClientFactory, datetime, Job, Path, Run every enabled, verified source. One source failing never stops the rest., _run_one(), run_sources(), RunOutcome (+24 more)
 
 ### Community 62 - "_NeonHandler"
 Cohesion: 0.14
@@ -535,8 +514,8 @@ Cohesion: 0.67
 Nodes (3): 12. Quiz and FAQ, Question 1 (your question), Self-check quiz (click an answer line to reveal it)
 
 ### Community 71 - "jobscraper/dashboard.py"
-Cohesion: 0.26
-Nodes (19): _breakdown(), build_dashboard(), build_from_storage(), _float(), _int(), _job_row(), _local_date(), _local_dt() (+11 more)
+Cohesion: 0.22
+Nodes (20): _breakdown(), build_dashboard(), _float(), _int(), _job_row(), _local_date(), _local_dt(), _names() (+12 more)
 
 ### Community 84 - "Neon AI Gateway"
 Cohesion: 0.12
@@ -558,33 +537,29 @@ Nodes (29): Cursor, NamedTuple, __getattr__(), Storage backends (doc 04). Backen
 Cohesion: 0.18
 Nodes (11): AI SDK (Recommended), Build the Index, Contents, Create the Extension, OpenAI SDK Alternative, Prepare Embeddings, Query, Semantic Vector Search (+3 more)
 
-### Community 91 - "PostgresStorage"
-Cohesion: 0.13
-Nodes (6): _connect(), PostgresStorage, Any, Connection, Job, Connect to Postgres, creating the configured database on first run.
-
 ### Community 92 - "compilerOptions"
 Cohesion: 0.10
 Nodes (19): compilerOptions, allowJs, esModuleInterop, incremental, isolatedModules, jsx, lib, module (+11 more)
 
 ### Community 93 - "run_publish"
 Cohesion: 0.17
-Nodes (27): RowLoader, Read each profile's Sheet, apply the rules, and refresh that profile's slice of…, run_publish(), PublishSettings, BaseModel, The `publish:` block of config/settings.yaml. Every value has a safe default., FakeNeonError, FakeStaleRunError (+19 more)
+Nodes (26): RowLoader, Read each profile's Sheet, apply the rules, and refresh that profile's slice of…, run_publish(), PublishSettings, BaseModel, The `publish:` block of config/settings.yaml. Every value has a safe default., Publish is scoped per profile: one profile can never delete or block another…, row() (+18 more)
 
 ### Community 94 - "test_http.py"
 Cohesion: 0.23
 Nodes (20): Any, mock, parametrize, test_429_not_retried_and_retry_after_capped(), test_gives_up_after_three_attempts(), test_host_outside_allowlist_rejected(), test_no_retry_statuses(), test_non_https_rejected() (+12 more)
 
 ### Community 95 - "build_rows"
-Cohesion: 0.14
-Nodes (22): _breakdown(), build_rows(), _names(), _or_none(), PublishPlan, Any, datetime, Turn Sheet rows into publishable Neon rows (doc 13). Pure functions, no I/O.… (+14 more)
+Cohesion: 0.21
+Nodes (16): _breakdown(), build_rows(), _names(), _or_none(), PublishPlan, Any, datetime, Turn Sheet rows into publishable Neon rows (doc 13). Pure functions, no I/O.… (+8 more)
 
 ### Community 96 - "test_phase3.py"
-Cohesion: 0.20
-Nodes (15): Acme: Support Agent' -> ('Acme', 'Support Agent'). No colon means no company., split_title(), Any, mock, One dead feed is a partial error; the live feeds still deliver their jobs., The second id is the same parser over a wider feed list; one request per feed., test_company_domain_only_for_employer_sites(), test_jobicy_fetch_and_map() (+7 more)
+Cohesion: 0.24
+Nodes (13): Acme: Support Agent' -> ('Acme', 'Support Agent'). No colon means no company., split_title(), Any, mock, One dead feed is a partial error; the live feeds still deliver their jobs., The second id is the same parser over a wider feed list; one request per feed., test_jobicy_fetch_and_map(), test_split_title() (+5 more)
 
-### Community 97 - "filters.py"
-Cohesion: 0.12
-Nodes (25): Pattern, _build_segment_index(), _compile(), Exclusion, JobFilters, _keyword_regex(), Job, Match (+17 more)
+### Community 97 - "settings.py"
+Cohesion: 0.06
+Nodes (52): Pattern, _build_segment_index(), _compile(), Exclusion, JobFilters, _keyword_regex(), Job, Match (+44 more)
 
 ### Community 98 - "Postgres Egress Optimizer"
 Cohesion: 0.12
@@ -596,15 +571,15 @@ Nodes (11): 11. Coding Standards, Configuration, Definition of done (per task), 
 
 ### Community 100 - "NeonPublisher"
 Cohesion: 0.12
-Nodes (31): Event, NeonPublisher, BaseException, count(), fresh_schema(), _hold_profile_lock(), insert(), _insert() (+23 more)
+Nodes (32): Event, NeonPublisher, BaseException, count(), fresh_schema(), _hold_profile_lock(), insert(), _insert() (+24 more)
 
 ### Community 101 - "Neon publish: wiring it into the repo"
 Cohesion: 0.22
 Nodes (8): 1. Dependencies and config, 2. CLI glue (adapt names to your `cli.py`), 3. Workflow (`.github/workflows/daily.yml`), 4. Order of work, 5. Doc updates, Behavior notes, Neon publish: wiring it into the repo, What I could not see (please check)
 
-### Community 102 - "Worksheet"
+### Community 102 - "StorageError"
 Cohesion: 0.07
-Nodes (15): Protocol, col_letter(), delete(), write(), Any, Job, T, Add any missing columns at the end of the header row. Never reorders. (+7 more)
+Nodes (29): loader(), _load(), col_letter(), GoogleSheetsStorage, delete(), create_tab(), find_tab(), tab() (+21 more)
 
 ### Community 103 - "Neon Object Storage"
 Cohesion: 0.12
@@ -623,16 +598,16 @@ Cohesion: 0.33
 Nodes (5): Before you trust it (O10), Job dashboard (frontend), Notes and decisions, Run locally (against local PostgreSQL), Structure
 
 ### Community 108 - "neon"
-Cohesion: 0.20
-Nodes (5): neon(), _baseline(), replace_jobs(), fixture, A fake storage.neon so these tests need neither psycopg nor a database.
+Cohesion: 0.15
+Nodes (9): FakeNeonError, FakeStaleRunError, neon(), _baseline(), publish_state(), replace_jobs(), fixture, RuntimeError (+1 more)
 
 ### Community 109 - "test_dashboard.py"
-Cohesion: 0.23
-Nodes (25): build(), job_row(), Any, record(), sheets(), tab(), test_a_changed_layout_is_reformatted(), test_a_refresh_replaces_everything_and_does_not_reformat_an_unchanged_layout() (+17 more)
+Cohesion: 0.21
+Nodes (27): build(), FormatFailsOnceBook, job_row(), Any, Fails the Dash_Jobs format call once, after its header row was written., record(), sheets(), tab() (+19 more)
 
-### Community 115 - "output.py"
-Cohesion: 0.33
-Nodes (6): format_report(), datetime, Job, Path, CSV export and the plain-text run report (doc 07 format)., write_csv()
+### Community 115 - "models/__init__.py"
+Cohesion: 0.16
+Nodes (18): EmploymentType, ExperienceLevel, Job, Pydantic models shared by adapters, runner and (later) storage., How a source ended a run (doc 07)., Common job schema (subset of doc 05 that Phase 2 can fill). Fingerprint,…, RemoteEligibility, SourceStatus (+10 more)
 
 ### Community 117 - "_NeonHandler"
 Cohesion: 0.17
@@ -642,10 +617,6 @@ Nodes (24): branch(), neon_api(), _NeonHandler, Any, BaseHTTPRequestHandler, Com
 Cohesion: 0.13
 Nodes (15): Contents, Create a `DbClient` per router, Define the collection, Examples, Keep row shapes identical, Keep secrets on the server, Open the connection in the browser, Render the initial rows straight away (+7 more)
 
-### Community 119 - "load_scoring"
-Cohesion: 0.24
-Nodes (13): _load(), load_profile(), load_scoring(), Any, BaseModel, Path, test_support_profile_leaves_the_language_list_empty(), Path (+5 more)
-
 ### Community 120 - "[id]/page.tsx"
 Cohesion: 0.23
 Nodes (9): dynamic, ScoreBadge(), fmt(), ScoreBreakdown(), SkillChips(), RawParams, formatScore(), tierLabel() (+1 more)
@@ -653,10 +624,6 @@ Nodes (9): dynamic, ScoreBadge(), fmt(), ScoreBreakdown(), SkillChips(), RawPara
 ### Community 121 - "neon-postgres/SKILL.md"
 Cohesion: 0.36
 Nodes (4): Adapt the Hybrid Search, Hybrid Search, Rerank with Jev, RRF Example
-
-### Community 122 - "build_digest"
-Cohesion: 0.16
-Nodes (19): Batch, build_digest(), DigestConfig, due_follow_ups(), format_follow_ups(), Applied jobs whose follow-up date has arrived and has not been reminded yet.…, The RUN line from doc 04, for example: 4 sources ok, 1 degraded (Jobicy: 0…, Plan the messages. An empty digest is only worth sending in the morning, or… (+11 more)
 
 ### Community 123 - "app/page.tsx"
 Cohesion: 0.16
@@ -670,10 +637,6 @@ Nodes (8): BM25 Index, Config, Extensions, Generate and Store Embeddings, Managi
 Cohesion: 0.29
 Nodes (6): Claim, Claimable Neon, If neon claim is missing, Path, With REST, With the CLI
 
-### Community 126 - "DashboardTable"
-Cohesion: 0.12
-Nodes (18): Path, One CSV per table, for a quick look or for Looker Studio's file-upload…, write_csv_dir(), csv_value(), DashboardTable, Any, datetime, Dashboard tables: tidy, typed copies of the Sheet data for Looker Studio (Data… (+10 more)
-
 ### Community 127 - "queries.ts"
 Cohesion: 0.18
 Nodes (16): DatabaseConfigurationError, errorProperties(), getDatabaseUrl(), isRetryable(), NeonSql, query(), runQuery(), sleep() (+8 more)
@@ -681,10 +644,6 @@ Nodes (16): DatabaseConfigurationError, errorProperties(), getDatabaseUrl(), isR
 ### Community 128 - "Stub"
 Cohesion: 0.26
 Nodes (21): assert_only_the_previous_dump_survives(), dumps(), CompletedProcess, fixture, parametrize, Path, Contract tests for scripts/db_dump.sh. The script is the only thing standing…, run() (+13 more)
-
-### Community 129 - "test_skill_guards.py"
-Cohesion: 0.48
-Nodes (6): found(), parametrize, Diagnostics for the community profile's skill matching (doc 15, D36). skills.py…, test_new_tools_match_on_their_full_phrase(), test_ordinary_words_do_not_trigger_skills(), test_real_phrases_still_match()
 
 ### Community 130 - "Full-Text Search with BM25 Ranking"
 Cohesion: 0.33
@@ -699,8 +658,8 @@ Cohesion: 0.29
 Nodes (7): Choose CLI or MCP, Inspect Neon Cache Behavior Per Query, Interpret Results Safely, Performance Workflow, Pick the Diagnostic, Postgres logs, Troubleshooting and Neon-Specific Performance
 
 ### Community 133 - "pipeline.py"
-Cohesion: 0.23
-Nodes (16): dedupe_jobs(), persist(), process_jobs(), datetime, Job, Path, Normalize, filter, dedupe, score and persist. The runner fetches; this decides…, Re-add jobs from output/unsaved-*.json after a storage failure (doc 07). Jobs… (+8 more)
+Cohesion: 0.29
+Nodes (11): dedupe_jobs(), process_jobs(), datetime, Job, Normalize, filter, dedupe, score and persist. The runner fetches; this decides…, Re-add jobs from output/unsaved-*.json after a storage failure (doc 07). Jobs…, Run the Phase 3 and 4 steps in the order doc 04 gives: normalize, hard filters,…, Phase 3 behaviour: no filters, no scoring. (+3 more)
 
 ### Community 134 - "Function Triggers"
 Cohesion: 0.15
@@ -730,14 +689,6 @@ Nodes (8): check_build(), check_link(), check_preview_env(), check_preview_secre
 Cohesion: 0.17
 Nodes (12): Authorization, Contents, Defining queries, Exposing an endpoint, Exposing queries, Live authorization, Renewing sealed queries, Sealing authorized queries (+4 more)
 
-### Community 145 - "config.py"
-Cohesion: 0.18
-Nodes (14): load_sources(), BaseModel, Path, Config loading and the source gate (doc 03)., Read and validate sources.yaml., SourcesFile, Shipped sources.yaml and profiles.yaml: the community profile needs more than…, test_categories_source_polls_the_widened_feed_set() (+6 more)
-
-### Community 146 - "settings.py"
-Cohesion: 0.25
-Nodes (14): ExperiencePoints, FilterSettings, FreshnessPoints, IndustryPoints, LocationPoints, ProfileTitles, Validated profile and scoring configuration (doc 06, doc 11). Every point value…, SalaryFloor (+6 more)
-
 ### Community 147 - "Sentry (errors, logs, and traces)"
 Cohesion: 0.20
 Nodes (10): 1. Initialize before anything else, 2. Provide the DSN as a deploy-time secret, 3. Create the request span and catch route errors, 4. Errors are for failures; logs are for the story, 5. Trace the agent itself, Environment variables, Other Node integrations, Sentry error monitoring on Neon Functions (+2 more)
@@ -747,8 +698,8 @@ Cohesion: 0.20
 Nodes (10): Choose the Stack, Core Pattern, Define and Seal Queries, How It Works, More Docs, Neon Realtime, Optimistic Writes, Server-Side Rendering (+2 more)
 
 ### Community 149 - "FakeNotifier"
-Cohesion: 0.23
-Nodes (10): `sent` counts messages delivered in order. Sending stops at the first failure., SendResult, FakeNotifier, run_once(), stored(), test_a_failed_send_is_retried_next_run_without_repeating_the_delivered_part(), test_follow_up_reminders_are_marked_and_not_repeated(), test_marking_failure_is_reported() (+2 more)
+Cohesion: 0.14
+Nodes (15): Notifier, ABC, Notifier interface (D17). A second channel is a new file that implements this., `sent` counts messages delivered in order. Sending stops at the first failure., Deliver plain-text messages in order. Never raises for delivery problems., Deliver one short alert. Returns whether it was delivered., SendResult, FakeNotifier (+7 more)
 
 ### Community 150 - "create_db_audit_issues.sh"
 Cohesion: 0.26
@@ -757,10 +708,6 @@ Nodes (11): BLOCKS, body_of(), DEPENDS_ON, die(), fm(), ISSUE_NUMBER, ISSUE_TITL
 ### Community 151 - "Production hardening for Neon Functions"
 Cohesion: 0.22
 Nodes (9): Choose the caller shape, Function Triggers only, Limit authenticated application work, Native URL, Preserve existing clients, Production hardening for Neon Functions, Public consumers through a Worker, Reject these (+1 more)
-
-### Community 152 - "Scorer"
-Cohesion: 0.27
-Nodes (6): Factor, Any, Job, First 'N years' phrase that sits next to the word 'experience'., Scorer, years_asked()
 
 ### Community 153 - "Mastra agents with Mastra Studio observability"
 Cohesion: 0.25
@@ -799,8 +746,8 @@ Cohesion: 0.60
 Nodes (4): delete(), find_branch(), neon_preview_branch.sh script, verify()
 
 ### Community 164 - "FakeAPIError"
-Cohesion: 0.07
-Nodes (63): LogCaptureFixture, call_with_retry(), _cause(), _clip(), _delay(), describe_sheets_error(), _error_reasons(), http_status() (+55 more)
+Cohesion: 0.06
+Nodes (73): LogCaptureFixture, call_with_retry(), _cause(), _clip(), _delay(), describe_sheets_error(), _error_reasons(), http_status() (+65 more)
 
 ### Community 165 - "Profile Switch Visibility Investigation Report"
 Cohesion: 0.18
@@ -810,13 +757,9 @@ Nodes (10): Conclusions, Evidence Summary, Profile Switch Visibility Investigati
 Cohesion: 0.12
 Nodes (15): DB Audit W1 — Secret Scanning, Preview Sweep, Weekly Verified Backup Implementation Plan, Dependency gate: Wave 0 is only partially complete, Execution handoff, File Structure, Global Constraints, Review Focus, Self-review, Task 1: Enforce secret scanning in CI (issue task 6) (+7 more)
 
-### Community 168 - "calibrate.py"
-Cohesion: 0.33
-Nodes (8): agreement_report(), Path, Calibration helpers (doc 06): label about 30 real jobs, then compare with the…, Newest first, spread across tiers so every tier gets looked at., read_labels(), select_for_labeling(), write_label_sheet(), test_calibration_export_and_report()
-
 ### Community 169 - "SchemaError"
-Cohesion: 0.20
-Nodes (20): _board_entries(), GreenhouseAdapter, Return (token, company name) pairs, skipping invalid tokens., HimalayasAdapter, Response did not have the expected overall shape., SchemaError, Any, map_all() (+12 more)
+Cohesion: 0.14
+Nodes (25): _board_entries(), GreenhouseAdapter, Return (token, company name) pairs, skipping invalid tokens., HimalayasAdapter, JobicyAdapter, Class decorator that registers an adapter under its `id`., register(), The same feed parser under a second id, for profiles that want every category.… (+17 more)
 
 ### Community 170 - "PostgreSQL Audit — job-scraper (Neon Free Tier)"
 Cohesion: 0.20
@@ -890,41 +833,21 @@ Nodes (4): classify(), collect_branches(), delete_branch(), neon_branch_sweep.sh
 Cohesion: 0.40
 Nodes (3): Clock, fixture, tg()
 
-### Community 189 - "check_source"
-Cohesion: 0.17
-Nodes (24): check_source(), CheckResult, format_check(), Any, ClientFactory, datetime, Path, (extension, text) for a captured response: personal data removed, a few items… (+16 more)
-
 ### Community 190 - "test_db_health.py"
 Cohesion: 0.15
 Nodes (24): check(), Unit tests for scripts/db_health.py (Task 11). `check()` is pure: ages are…, test_a_missing_branch_count_skips_that_check(), test_a_missing_compute_figure_skips_that_check(), test_a_missing_egress_figure_skips_that_check(), test_age_exactly_at_the_limit_is_not_stale(), test_age_just_past_the_limit_is_stale(), test_branch_count_at_the_cap_is_critical() (+16 more)
-
-### Community 191 - "build_parser"
-Cohesion: 0.53
-Nodes (6): ArgumentParser, _add_profile_args(), _add_settings_arg(), _add_storage_args(), build_parser(), `--profiles` is the profiles.yaml path. `--for` picks one profile for single-…
-
-### Community 192 - "brief.py"
-Cohesion: 0.32
-Nodes (7): _breakdown(), _bullets(), find_row(), Any, Markdown job brief for CV and cover-letter help (FR-10). Built from the stored…, Exact job_id, or a unique prefix., render_brief()
-
-### Community 194 - "FakeBook"
-Cohesion: 0.12
-Nodes (13): create_tab(), find_tab(), tab(), FormatFailsOnceBook, Fails the Dash_Jobs format call once, after its header row was written., Dash_Jobs is formatted on the first pass, then deleted before the replay., TabVanishesBeforeRetryBook, FakeBook (+5 more)
 
 ### Community 195 - "Lakebase Postgres Branching"
 Cohesion: 0.10
 Nodes (19): Beta Support Guidance (Mandatory), Branch Type Decision, Branching in CI/CD, Create a Normal Branch (Preferred for Real-Data Migration Testing), Create a Schema-Only Branch (Beta, Sensitive Data), Example 1: Migration testing with realistic data, Example 2: Sensitive data development workflow, Examples (+11 more)
 
 ### Community 197 - "publish_cli.py"
-Cohesion: 0.16
-Nodes (17): check_guard(), _publish_guard(), guard(), datetime, `python main.py publish` logic. The CLI/runner is the only place that wires…, Bind what the guard needs so `replace_jobs` can call it with just the locked…, GuardError, RuntimeError (+9 more)
-
-### Community 198 - "SourceRun"
-Cohesion: 0.16
-Nodes (10): One source's outcome in one run. The Health tab keeps these to spot trends (doc…, SourceRun, Record one row per source for this run (the Health tab)., All rows of 'jobs', 'excluded', 'runs' or 'health' as header-name dictionaries., Health history, newest first., _int(), Rebuild a history record. Rows that cannot be read are skipped, not guessed., row_to_source_run() (+2 more)
+Cohesion: 0.17
+Nodes (16): check_guard(), _publish_guard(), guard(), datetime, `python main.py publish` logic. The CLI/runner is the only place that wires…, Bind what the guard needs so `replace_jobs` can call it with just the locked…, GuardError, RuntimeError (+8 more)
 
 ### Community 199 - "timedelta"
-Cohesion: 0.25
-Nodes (13): CaptureFixture, MonkeyPatch, test_main_counts_branches_when_the_api_credentials_are_set(), test_main_exits_one_and_names_the_stale_profile(), test_main_fails_loudly_when_the_query_fails(), test_main_fails_when_a_configured_branch_check_fails(), test_main_fails_when_a_configured_usage_check_fails(), boom() (+5 more)
+Cohesion: 0.23
+Nodes (14): CaptureFixture, MonkeyPatch, test_main_counts_branches_when_the_api_credentials_are_set(), test_main_exits_one_and_names_the_stale_profile(), test_main_fails_loudly_when_the_query_fails(), test_main_fails_when_a_configured_branch_check_fails(), test_main_fails_when_a_configured_usage_check_fails(), boom() (+6 more)
 
 ### Community 200 - "conftest.py"
 Cohesion: 0.23
@@ -934,17 +857,9 @@ Nodes (10): _fast_retries(), make_client(), factory(), now(), datetime, fixture,
 Cohesion: 0.15
 Nodes (12): Caveats, Live enforcement check — 2026-12-07, Live measurement and sign-off (operator checklist), Local dry run — 2026-12-07 (not the live number), Local enforcement check — 2026-12-07, Measurement procedure, Provisional ceilings, Publisher ceiling (+4 more)
 
-### Community 202 - "logging.py"
-Cohesion: 0.22
-Nodes (8): LogRecord, JsonFormatter, JSON logging with a redaction filter (doc 07, doc 11)., Strips query strings, tokens and registered secret values from messages., One JSON object per line. Extra context goes in `ctx`., Configure the root logger once. Logs go to stderr so stdout stays clean., RedactionFilter, setup_logging()
-
 ### Community 203 - "db_health.py"
 Cohesion: 0.24
 Nodes (11): _branch_count(), check(), main(), _project_usage(), datetime, Database health checks for the daily publish (Task 11, audit MON-01/MON-02).…, Return each profile's publish age and the current database size in bytes., Count branches across every page of the Neon API v2 branch listing. (+3 more)
-
-### Community 204 - "test_helpers.py"
-Cohesion: 0.23
-Nodes (11): Any, parametrize, test_csv_formula_prefix(), test_html_to_text_strips_tags_and_scripts(), test_parse_date_variants(), test_pii_keeps_salaries(), test_pii_removed(), test_redaction_filter() (+3 more)
 
 ### Community 205 - "Postgres Egress Optimizer"
 Cohesion: 0.18
@@ -1002,10 +917,6 @@ Nodes (6): CLI usage, Console and API usage, Hard constraints and blockers, Rese
 Cohesion: 0.33
 Nodes (6): Application-side aggregation, High-frequency queries on static data, JOIN duplication, Missing pagination, Step 3: Fix, Unused columns (SELECT \*)
 
-### Community 220 - "fixture"
-Cohesion: 0.33
-Nodes (6): extractor(), filters(), profile(), fixture, scorer(), scoring()
-
 ### Community 221 - "Schema"
 Cohesion: 0.40
 Nodes (5): Migration procedure, `migrations/001_init.sql`, `migrations/002_roles.sql`, Schema, Which branch each connection string uses (verified 2026-12-07)
@@ -1032,23 +943,23 @@ Nodes (3): Function Triggers, Neon Infrastructure as Code, Type-safe env vars wi
 
 ## Knowledge Gaps
 - **943 isolated node(s):** `dynamic`, `font`, `metadata`, `viewport`, `dynamic` (+938 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1507 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **24 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1510 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **25 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Storage` connect `Storage` to `pipeline.py`, `SourceRun`, `jobscraper/dashboard.py`, `load_runtime_settings`, `google_sheets.py`, `PostgresStorage`, `SQLiteStorage`, `notify.py`, `StorageError`, `cli.py`, `DashboardTable`?**
-  _High betweenness centrality (0.016) - this node is a cross-community bridge._
-- **Why does `StorageError` connect `StorageError` to `FakeBook`, `FakeAPIError`, `pipeline.py`, `google_sheets.py`, `Worksheet`, `SQLiteStorage`, `HttpClient`, `PostgresStorage`, `run_publish`, `FakeNotifier`, `notify.py`, `cli.py`, `TelegramNotifier`?**
+- **Why does `Storage` connect `Storage` to `test_matching.py`, `pipeline.py`, `google_sheets.py`, `jobscraper/dashboard.py`, `StorageError`, `SQLiteStorage`, `test_health.py`, `cli.py`?**
+  _High betweenness centrality (0.015) - this node is a cross-community bridge._
+- **Why does `GoogleSheetsStorage` connect `StorageError` to `google_sheets.py`, `Storage`, `Worksheet`, `test_dashboard.py`, `test_health.py`, `NeonError`, `cli.py`, `FakeWorksheet`?**
   _High betweenness centrality (0.010) - this node is a cross-community bridge._
-- **Why does `GoogleSheetsStorage` connect `StorageError` to `FakeBook`, `Worksheet`, `google_sheets.py`, `Storage`, `SourceRun`, `test_dashboard.py`, `test_retention.py`, `NeonError`, `cli.py`, `DashboardTable`?**
+- **Why does `StorageError` connect `StorageError` to `test_matching.py`, `FakeAPIError`, `pipeline.py`, `google_sheets.py`, `SQLiteStorage`, `Storage`, `HttpClient`, `run_publish`, `FakeNotifier`, `FakeWorksheet`, `cli.py`, `TelegramNotifier`?**
   _High betweenness centrality (0.009) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `FakeAPIError` (e.g. with `FormatFailsOnceBook` and `TabVanishesBeforeRetryBook`) actually correct?**
   _`FakeAPIError` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **Are the 30 inferred relationships involving `StorageError` (e.g. with `cmd_brief()` and `cmd_calibrate()`) actually correct?**
   _`StorageError` has 30 INFERRED edges - model-reasoned connections that need verification._
-- **Are the 25 inferred relationships involving `GoogleSheetsStorage` (e.g. with `build_storage()` and `cmd_publish()`) actually correct?**
-  _`GoogleSheetsStorage` has 25 INFERRED edges - model-reasoned connections that need verification._
-- **Are the 19 inferred relationships involving `SQLiteStorage` (e.g. with `DashboardTable` and `StorageError`) actually correct?**
-  _`SQLiteStorage` has 19 INFERRED edges - model-reasoned connections that need verification._
+- **Are the 27 inferred relationships involving `GoogleSheetsStorage` (e.g. with `build_storage()` and `cmd_publish()`) actually correct?**
+  _`GoogleSheetsStorage` has 27 INFERRED edges - model-reasoned connections that need verification._
+- **Are the 3 inferred relationships involving `FakeWorksheet` (e.g. with `FormatFailsOnceBook` and `tab()`) actually correct?**
+  _`FakeWorksheet` has 3 INFERRED edges - model-reasoned connections that need verification._
