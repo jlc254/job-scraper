@@ -25,6 +25,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from urllib.parse import quote, urlparse
 
 import psycopg
@@ -49,14 +50,14 @@ def _threshold_problem(
     critical_pct: int,
 ) -> str | None:
     """Return a threshold problem message, or None when under the warning line."""
-    # Compare scaled usage against the scaled cap without dividing first, so an
-    # exact boundary (e.g. exactly 70% or 90%) is decided by integer/scaled
-    # arithmetic rather than floating-point division. The percentage is retained
-    # for display only.
-    if current * 100 >= cap * critical_pct:
+    # Decimal string conversion prevents binary float rounding from hiding an exact
+    # threshold boundary. The percentage is retained for display only.
+    scaled_current = Decimal(str(current)) * 100
+    scaled_cap = Decimal(str(cap))
+    if scaled_current >= scaled_cap * critical_pct:
         pct = current / cap * 100
         return f"{label} critical: {current_text} of the {cap_text} cap ({pct:.0f}%)"
-    if current * 100 >= cap * warning_pct:
+    if scaled_current >= scaled_cap * warning_pct:
         pct = current / cap * 100
         return f"{label} warning: {current_text} of the {cap_text} cap ({pct:.0f}%)"
     return None

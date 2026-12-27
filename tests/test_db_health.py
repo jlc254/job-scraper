@@ -196,6 +196,11 @@ def test_compute_warns_at_seventy_percent() -> None:
     assert any("compute" in p and "warning" in p and "70%" in p for p in problems)
 
 
+def test_compute_warns_at_exact_fractional_warning_boundary() -> None:
+    problems = check(cu_hours=18.9, max_cu_hours=27)
+    assert any("compute" in p and "warning" in p and "70%" in p for p in problems)
+
+
 def test_compute_is_critical_at_ninety_percent() -> None:
     problems = check(cu_hours=90)
     assert any("compute" in p and "critical" in p for p in problems)
