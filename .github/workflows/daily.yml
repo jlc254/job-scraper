@@ -127,8 +127,9 @@ jobs:
             python main.py publish
           fi
 
-      # Freshness, storage and branch-cap postcondition. Runs even when Publish failed, so a
-      # stale heartbeat is still reported; the install guard keeps it off missing packages.
+      # Freshness, storage and branch-cap postcondition. Warnings are reported but do not
+      # fail this scheduled run; critical findings still fail it and trigger the alert below.
+      # Runs even when Publish failed, so a stale heartbeat is still reported.
       # Placed before the failure alert so a health problem raises the alert too.
       - name: Database health
         if: ${{ always() && steps.install.outcome == 'success' }}

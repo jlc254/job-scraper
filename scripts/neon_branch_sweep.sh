@@ -3,25 +3,28 @@
 #
 # Vercel's Neon integration names the branch it creates for a preview deployment
 # preview/<git-branch>, and cleanup-neon-preview.yml deletes it when the PR closes. That
-# close event is the only cleanup path, so a PR closed while the workflow was failing, a
-# branch deleted through the API, or a workflow disabled at the wrong moment leaves the
-# branch behind forever. Neon Free caps the project at ten branches, so a handful of
-# orphans is enough to stop new previews from being created.
+# close event is the immediate cleanup path; the weekly sweep catches branches left behind
+# when that event failed or was skipped. Neon Free caps the project at ten branches, so a
+# handful of orphans is enough to stop new previews from being created.
 #
 # Usage:
-#   NEON_API_KEY=... NEON_PROJECT_ID=... bash scripts/neon_branch_sweep.sh
-#   NEON_API_KEY=... NEON_PROJECT_ID=... DRY_RUN=1 bash scripts/neon_branch_sweep.sh
+#   NEON_API_KEY=... NEON_PROJECT_ID=... GH_TOKEN=... GITHUB_REPOSITORY=owner/repo \
+#     DRY_RUN=1 bash scripts/neon_branch_sweep.sh
+#   ... CONFIRM_DELETE=1 bash scripts/neon_branch_sweep.sh
 #
 # Env contract:
 #   NEON_API_KEY    required
 #   NEON_PROJECT_ID required
+#   GH_TOKEN        required; read-only token for open-pull-request protection
+#   GITHUB_REPOSITORY required; owner/repository checked for open pull requests
 #   MAX_AGE_DAYS    default 7; a positive integer
 #   DRY_RUN         default 0; 1 prints what would be deleted and deletes nothing
+#   CONFIRM_DELETE  default 0; must be 1 before any branch is actually deleted
 #
-# A branch is deleted only when all three hold: its name starts with preview/, it is not
-# the project's default branch, and its updated_at is older than MAX_AGE_DAYS. The list is
-# fetched in full and validated before the first DELETE, so a parse error or a default
-# branch matching the preview pattern aborts the sweep instead of leaving it half done.
+# A branch is deleted only when it starts with preview/, is not the default branch, is
+# older than MAX_AGE_DAYS, and is not associated with an open pull request. Open PR data
+# and the complete branch listing are validated before the first DELETE; either failure
+# aborts the sweep. Non-preview branches (including staging) are never eligible.
 #
 # stdout ends with `deleted=<n> kept=<n>`. Exit 0 on success, 1 on any API/parse error,
 # 2 on a usage error.
@@ -43,6 +46,10 @@ fi
 # default. Fail closed instead of silently choosing a deletion threshold for the operator.
 max_age="${MAX_AGE_DAYS-7}"
 dry_run="${DRY_RUN:-0}"
+confirm_delete="${CONFIRM_DELETE:-0}"
+github_repository="${GITHUB_REPOSITORY:-}"
+github_repository_owner="${github_repository%%/*}"
+github_token="${GH_TOKEN:-}"
 
 case "$max_age" in
   '' | *[!0-9]*)
@@ -71,9 +78,30 @@ neon_curl_config() {
   printf 'header = "Authorization: Bearer %s"\n' "$NEON_API_KEY"
 }
 
+case "$confirm_delete" in
+  0 | 1) ;;
+  *)
+    echo "CONFIRM_DELETE must be 0 or 1, got '$confirm_delete'." >&2
+    exit 2
+    ;;
+esac
+if [ -z "$github_token" ] || [ -z "$github_repository" ]; then
+  echo "GH_TOKEN and GITHUB_REPOSITORY are required to protect open pull requests." >&2
+  exit 2
+fi
+case "$github_repository" in
+  */*) ;;
+  *)
+    echo "GITHUB_REPOSITORY must be owner/repository." >&2
+    exit 2
+    ;;
+esac
+
 pages=$(mktemp)
 records=$(mktemp)
-trap 'rm -f "$pages" "$records"' EXIT
+open_prs=$(mktemp)
+active_branches=$(mktemp)
+trap 'rm -f "$pages" "$records" "$open_prs" "$active_branches"' EXIT
 
 # Appends every branch-list page to $pages as one JSON document per line. Neon's list is
 # cursor-paginated: pagination.next is opaque and passed back as `cursor`, and it is absent
@@ -232,6 +260,36 @@ delete_branch() {
   esac
 }
 
+# Revalidate a candidate immediately before deletion: a PR opened or reopened after the
+# initial inventory must shield its preview branch. Fail closed: if the API call fails,
+# treat the branch as in use rather than risk deleting a live preview branch.
+# gh pr list does not accept --arg, so fetch the JSON and parse the owner match here.
+branch_has_open_pr() {
+  local branch="$1" out
+  out=$(gh pr list --repo "$github_repository" --head "$branch" --state open \
+    --json headRefName,headRepositoryOwner 2>/dev/null) || return 0
+  # If any returned open PR belongs to this repo, the branch is in use.
+  printf '%s' "$out" | python3 -c '
+import json
+import sys
+
+try:
+    payload = json.load(sys.stdin)
+except (json.JSONDecodeError, OSError):
+    sys.exit(1)
+if not isinstance(payload, list):
+    sys.exit(1)
+repo_owner = sys.argv[1]
+for pull_request in payload:
+    if not isinstance(pull_request, dict):
+        continue
+    head_repo = pull_request.get("headRepositoryOwner") or {}
+    if isinstance(head_repo, dict) and head_repo.get("login") == repo_owner:
+        sys.exit(0)
+sys.exit(1)
+' "$github_repository_owner"
+}
+
 collect_branches
 if ! classify <"$pages" >"$records"; then
   echo "::error::Neon's branch list could not be classified; refusing to sweep." >&2
@@ -250,8 +308,68 @@ for record in "${record_list[@]}"; do
   fi
 done
 
+# A missing or malformed PR inventory must not turn an active branch into a deletion
+# candidate. gh uses GH_TOKEN from the environment; the token is never passed in argv.
+# Fork PRs are excluded: a same-named head branch in a fork must not shield this repo's
+# preview/X branch from deletion.
+if ! gh pr list --repo "$github_repository" --state open --limit 1000 \
+  --json headRefName,headRepositoryOwner >"$open_prs"; then
+  echo "::error::Could not retrieve open pull requests; refusing to sweep." >&2
+  exit 1
+fi
+if ! python3 -c '
+import json
+import sys
+
+try:
+    payload = json.load(sys.stdin)
+except (json.JSONDecodeError, OSError):
+    sys.exit(1)
+if not isinstance(payload, list) or len(payload) >= 1000:
+    sys.exit(1)
+repo_owner = sys.argv[1]
+for pull_request in payload:
+    if not isinstance(pull_request, dict):
+        sys.exit(1)
+    head_repo = pull_request.get("headRepositoryOwner") or {}
+    if not isinstance(head_repo, dict) or head_repo.get("login") != repo_owner:
+        continue
+    name = pull_request.get("headRefName")
+    if not isinstance(name, str) or not name or "\t" in name or "\n" in name:
+        sys.exit(1)
+    print(name)
+' "$github_repository_owner" <"$open_prs" >"$active_branches"; then
+  echo "::error::Open pull-request inventory was malformed or truncated; refusing to sweep." >&2
+  exit 1
+fi
+declare -A open_pr_branches=()
+while IFS= read -r branch_name; do
+  open_pr_branches["$branch_name"]=1
+done <"$active_branches"
+
 total=0
 deleted=0
+eligible=0
+for record in "${record_list[@]}"; do
+  kind="${record%%$'\t'*}"
+  if [ "$kind" != "DELETE" ]; then
+    continue
+  fi
+  rest="${record#*$'\t'}"
+  rest="${rest#*$'\t'}"
+  name="${rest%%$'\t'*}"
+  pull_request_branch="${name#preview/}"
+  if [ -n "${open_pr_branches[$pull_request_branch]+present}" ]; then
+    echo "Keeping '$name': an open pull request still uses this branch."
+  else
+    eligible=$((eligible + 1))
+  fi
+done
+if [ "$dry_run" = "0" ] && [ "$eligible" -gt 0 ] && [ "$confirm_delete" != "1" ]; then
+  echo "::error::CONFIRM_DELETE=1 is required before deleting stale preview branches." >&2
+  exit 2
+fi
+
 for record in "${record_list[@]}"; do
   kind="${record%%$'\t'*}"
   rest="${record#*$'\t'}"
@@ -262,6 +380,11 @@ for record in "${record_list[@]}"; do
       rest="${rest#*$'\t'}"
       name="${rest%%$'\t'*}"
       updated_at="${rest#*$'\t'}"
+      pull_request_branch="${name#preview/}"
+      if [ -n "${open_pr_branches[$pull_request_branch]+present}" ] || branch_has_open_pr "$pull_request_branch"; then
+        echo "Keeping '$name': an open pull request still uses this branch."
+        continue
+      fi
       if [ "$dry_run" != "0" ]; then
         echo "Would delete '$name' (id $id, updated $updated_at)."
         continue
