@@ -1,7 +1,7 @@
 # Graph Report - job-scraper  (2026-12-27)
 
 ## Corpus Check
-- 277 files · ~258,940 words
+- 277 files · ~258,953 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 12 file(s) not represented in the graph (top: (none) 5, .example 2, .in 2)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `5ac046f3`
+- Built from commit: `ee2149e2`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -261,12 +261,12 @@
 10. `Storage` - 40 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Failure handling` --references--> `StorageError`  [INFERRED]
-  docs/07-reliability-and-monitoring.md → src/jobscraper/utils/errors.py
 - `A4. Add a new kind of hard filter (recipe)` --references--> `FilterSettings`  [INFERRED]
   docs/adding-job-boards-and-filters.md → src/jobscraper/matching/settings.py
 - `Task 17: Constrain `match_score` and `application_status`` --references--> `GuardError`  [INFERRED]
   docs/superpowers/plans/2026-10-29-postgresql-audit-remediation.md → src/jobscraper/publish.py
+- `Failure handling` --references--> `StorageError`  [INFERRED]
+  docs/07-reliability-and-monitoring.md → src/jobscraper/utils/errors.py
 - `Violation 6 — `src/jobscraper/notifications/telegram.py:43`` --references--> `TelegramNotifier`  [INFERRED]
   .agents/tasks/pr-violations-investigation/report.md → src/jobscraper/notifications/telegram.py
 - `Violation 1 — `docs/09-scheduling-and-setup.md:32`` --references--> `ConfigError`  [INFERRED]
@@ -1134,7 +1134,7 @@ Cohesion: 0.33
 Nodes (3): _is_bare_begin(), _is_bare_commit(), strip_transaction_control()
 
 ## Knowledge Gaps
-- **6 isolated node(s):** `open_pr_branches`, `ISSUE_NUMBER`, `ISSUE_TITLE`, `DEPENDS_ON`, `BLOCKS` (+1 more)
+- **6 isolated node(s):** `open_pr_branches`, `BLOCKS`, `DEPENDS_ON`, `ISSUE_NUMBER`, `ISSUE_TITLE` (+1 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1931 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **30 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -1142,15 +1142,15 @@ Nodes (3): _is_bare_begin(), _is_bare_commit(), strip_transaction_control()
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Verification log — PostgreSQL audit (job-scraper)` connect `check_guard` to `neon.py`, `make_job`, `test_neon_integration.py`, `verification-log.md`?**
-  _High betweenness centrality (0.056) - this node is a cross-community bridge._
+  _High betweenness centrality (0.049) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `FakeAPIError` (e.g. with `FormatFailsOnceBook` and `TabVanishesBeforeRetryBook`) actually correct?**
   _`FakeAPIError` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `open_pr_branches`, `ISSUE_NUMBER`, `ISSUE_TITLE` to the rest of the system?**
+- **What connects `open_pr_branches`, `BLOCKS`, `DEPENDS_ON` to the rest of the system?**
   _6 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `source_check.py` be split into smaller, more focused modules?**
   _Cohesion score 0.07581453634085213 - nodes in this community are weakly interconnected._
-- **Why does `StorageError` connect `StorageError` to `FakeNotifier`, `source_check.py`, `json`, `cmd_run`, `TelegramNotifier`, `Storage`, `call_with_retry`, `07. Reliability and Monitoring`, `_run_profile`, `run_publish`, `GoogleSheetsStorage`, `test_dashboard.py`, `PostgresStorage`, `notify.py`, `FakeAPIError`, `.from_env`, `csv`?**
-  _High betweenness centrality (0.036) - this node is a cross-community bridge._
+- **Why does `neon()` connect `neon` to `neon.py`, `run_publish`, `test_neon_integration.py`, `publish_cli.py`, `queries.ts`?**
+  _High betweenness centrality (0.042) - this node is a cross-community bridge._
 - **Are the 31 inferred relationships involving `StorageError` (e.g. with `Failure handling` and `cmd_brief()`) actually correct?**
   _`StorageError` has 31 INFERRED edges - model-reasoned connections that need verification._
 - **Should `HttpClient` be split into smaller, more focused modules?**
