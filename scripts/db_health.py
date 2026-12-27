@@ -35,7 +35,7 @@ NEON_API_BASE = "https://console.neon.tech/api/v2"
 WARN_PCT = 70
 CRITICAL_PCT = 90
 API_ATTEMPTS = 3
-_ALLOWED_SCHEMES = ("http", "https")
+_ALLOWED_SCHEMES = ("https",)
 
 
 def _threshold_problem(

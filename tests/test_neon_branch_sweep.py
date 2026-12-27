@@ -127,10 +127,21 @@ def run(base: str, **overrides: str) -> subprocess.CompletedProcess[str]:
         gh = Path(directory) / "gh"
         gh.write_text(
             "#!/bin/sh\n"
-            'if [ "$*" != "pr list --repo owner/job-scraper --state open --limit 1000 '
-            '--json headRefName" ]; then exit 64; fi\n'
-            'if [ "${GH_FAIL:-0}" != "0" ]; then exit 1; fi\n'
-            'printf "%s" "${GH_OPEN_PRS:-[]}"\n',
+            'case "$*" in\n'
+            '  "pr list --repo owner/job-scraper --state open --limit 1000 --json headRefName,headRepositoryOwner")\n'
+            '    if [ "${GH_FAIL:-0}" != "0" ]; then exit 1; fi\n'
+            '    printf "%s" "${GH_OPEN_PRS:-[]}"\n'
+            "    ;;\n"
+            '  *"--head "*)\n'
+            '    if [ "${GH_FAIL:-0}" != "0" ]; then exit 1; fi\n'
+            "    branch=${*#*--head }; branch=${branch%% *}\n"
+            '    case ",${GH_KEEP_BRANCHES:-}," in\n'
+            '      *,${branch},*) printf "1" ;;\n'
+            '      *) printf "0";;\n'
+            "    esac\n"
+            "    ;;\n"
+            "  *) exit 64 ;;\n"
+            "esac\n",
             encoding="utf-8",
         )
         gh.chmod(0o755)
@@ -232,7 +243,62 @@ def test_an_old_preview_branch_for_an_open_pr_is_kept(
         branch("preview/active-pr", days_old=OLD_DAYS, branch_id="b1"),
         branch("main", days_old=OLD_DAYS, branch_id="b2", default=True),
     ]
-    done = run(base, GH_OPEN_PRS='[{"headRefName":"active-pr"}]')
+    done = run(
+        base,
+        GH_OPEN_PRS='[{"headRefName":"active-pr","headRepositoryOwner":{"login":"owner"}}]',
+    )
+    assert done.returncode == 0, done.stderr
+    assert handler.deleted == []
+    assert "open pull request still uses this branch" in done.stdout
+
+
+def test_a_fork_pr_does_not_shield_this_repos_preview_branch(
+    neon_api: tuple[str, type[_NeonHandler]],
+) -> None:
+    # Issue 5: a fork PR whose head branch matches must not keep preview/foo from being
+    # deleted -- only pull requests from this repo create preview branches here.
+    base, handler = neon_api
+    handler.branches = [
+        branch("preview/foo", days_old=OLD_DAYS, branch_id="b1"),
+        branch("main", days_old=OLD_DAYS, branch_id="b2", default=True),
+    ]
+    done = run(
+        base,
+        GH_OPEN_PRS='[{"headRefName":"foo","headRepositoryOwner":{"login":"someone-else"}}]',
+    )
+    assert done.returncode == 0, done.stderr
+    assert handler.deleted == ["b1"]
+    assert "deleted=1 kept=1" in done.stdout
+
+
+def test_a_local_open_pr_still_protects_its_preview_branch(
+    neon_api: tuple[str, type[_NeonHandler]],
+) -> None:
+    base, handler = neon_api
+    handler.branches = [
+        branch("preview/bar", days_old=OLD_DAYS, branch_id="b1"),
+        branch("main", days_old=OLD_DAYS, branch_id="b2", default=True),
+    ]
+    done = run(
+        base,
+        GH_OPEN_PRS='[{"headRefName":"bar","headRepositoryOwner":{"login":"owner"}}]',
+    )
+    assert done.returncode == 0, done.stderr
+    assert handler.deleted == []
+    assert "open pull request still uses this branch" in done.stdout
+
+
+def test_revalidation_keeps_a_branch_whose_pr_opens_during_the_sweep(
+    neon_api: tuple[str, type[_NeonHandler]],
+) -> None:
+    # Issue 4: the initial inventory is empty, but per-candidate revalidation runs
+    # immediately before deletion and finds an open PR for the branch, so it is kept.
+    base, handler = neon_api
+    handler.branches = [
+        branch("preview/foo", days_old=OLD_DAYS, branch_id="b1"),
+        branch("main", days_old=OLD_DAYS, branch_id="b2", default=True),
+    ]
+    done = run(base, GH_OPEN_PRS="[]", GH_KEEP_BRANCHES="foo")
     assert done.returncode == 0, done.stderr
     assert handler.deleted == []
     assert "open pull request still uses this branch" in done.stdout

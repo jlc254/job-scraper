@@ -321,7 +321,7 @@ def test_main_requires_the_publisher_dsn(
 def test_main_fails_loudly_when_the_query_fails(
     publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    dsn = "postgresql://secret-user@example.invalid/db"
+    dsn = "postgresql://secret-user:secret-pass@example.invalid/db"
 
     def boom(ignored: str) -> tuple[dict[str, timedelta], int]:
         # The message embeds the DSN so the assertion below can actually fail if main()
@@ -333,6 +333,7 @@ def test_main_fails_loudly_when_the_query_fails(
     err = capsys.readouterr().err
     assert "database health query failed" in err
     assert dsn not in err
+    assert "secret-pass" not in err
 
 
 @pytest.mark.parametrize(

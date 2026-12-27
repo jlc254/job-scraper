@@ -48,6 +48,7 @@ max_age="${MAX_AGE_DAYS-7}"
 dry_run="${DRY_RUN:-0}"
 confirm_delete="${CONFIRM_DELETE:-0}"
 github_repository="${GITHUB_REPOSITORY:-}"
+github_repository_owner="${github_repository%%/*}"
 github_token="${GH_TOKEN:-}"
 
 case "$max_age" in
@@ -259,6 +260,17 @@ delete_branch() {
   esac
 }
 
+# Revalidate a candidate immediately before deletion: a PR opened or reopened after the
+# initial inventory must shield its preview branch. Fail closed: if the API call fails,
+# treat the branch as in use rather than risk deleting a live preview branch.
+branch_has_open_pr() {
+  local branch="$1" count
+  count=$(gh pr list --repo "$github_repository" --head "$branch" --state open \
+    --json headRefName,headRepositoryOwner --arg owner "$github_repository_owner" \
+    --jq '[.[] | select(.headRepositoryOwner.login == $owner)] | length' 2>/dev/null) || return 0
+  [ "${count:-0}" -gt 0 ]
+}
+
 collect_branches
 if ! classify <"$pages" >"$records"; then
   echo "::error::Neon's branch list could not be classified; refusing to sweep." >&2
@@ -279,8 +291,10 @@ done
 
 # A missing or malformed PR inventory must not turn an active branch into a deletion
 # candidate. gh uses GH_TOKEN from the environment; the token is never passed in argv.
+# Fork PRs are excluded: a same-named head branch in a fork must not shield this repo's
+# preview/X branch from deletion.
 if ! gh pr list --repo "$github_repository" --state open --limit 1000 \
-  --json headRefName >"$open_prs"; then
+  --json headRefName,headRepositoryOwner >"$open_prs"; then
   echo "::error::Could not retrieve open pull requests; refusing to sweep." >&2
   exit 1
 fi
@@ -294,14 +308,18 @@ except (json.JSONDecodeError, OSError):
     sys.exit(1)
 if not isinstance(payload, list) or len(payload) >= 1000:
     sys.exit(1)
+repo_owner = sys.argv[1]
 for pull_request in payload:
     if not isinstance(pull_request, dict):
         sys.exit(1)
+    head_repo = pull_request.get("headRepositoryOwner") or {}
+    if not isinstance(head_repo, dict) or head_repo.get("login") != repo_owner:
+        continue
     name = pull_request.get("headRefName")
     if not isinstance(name, str) or not name or "\t" in name or "\n" in name:
         sys.exit(1)
     print(name)
-' <"$open_prs" >"$active_branches"; then
+' "$github_repository_owner" <"$open_prs" >"$active_branches"; then
   echo "::error::Open pull-request inventory was malformed or truncated; refusing to sweep." >&2
   exit 1
 fi
@@ -344,7 +362,8 @@ for record in "${record_list[@]}"; do
       name="${rest%%$'\t'*}"
       updated_at="${rest#*$'\t'}"
       pull_request_branch="${name#preview/}"
-      if [ -n "${open_pr_branches[$pull_request_branch]+present}" ]; then
+      if [ -n "${open_pr_branches[$pull_request_branch]+present}" ] || branch_has_open_pr "$pull_request_branch"; then
+        echo "Keeping '$name': an open pull request still uses this branch."
         continue
       fi
       if [ "$dry_run" != "0" ]; then
