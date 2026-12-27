@@ -97,6 +97,42 @@ def test_storage_over_the_cap_is_still_one_critical_problem() -> None:
     ]
 
 
+def test_storage_exactly_at_custom_warning_is_warning() -> None:
+    # Exact boundary: 70 MB of a 100 MB cap with warning_pct=70 must warn.
+    problems = check(
+        max_storage_mb=100,
+        storage_bytes=70 * MB,
+        warning_pct=70,
+        critical_pct=90,
+    )
+    assert any("storage warning" in p and "70%" in p for p in problems)
+
+
+def test_storage_exactly_at_custom_critical_is_critical() -> None:
+    # Exact boundary: 90 MB of a 100 MB cap with critical_pct=90 is critical,
+    # not merely a warning.
+    problems = check(
+        max_storage_mb=100,
+        storage_bytes=90 * MB,
+        warning_pct=70,
+        critical_pct=90,
+    )
+    assert any("storage critical" in p and "90%" in p for p in problems)
+    assert not any("storage warning" in p for p in problems)
+
+
+def test_storage_just_below_custom_warning_is_clean() -> None:
+    assert (
+        check(
+            max_storage_mb=100,
+            storage_bytes=69 * MB,
+            warning_pct=70,
+            critical_pct=90,
+        )
+        == []
+    )
+
+
 def test_branch_count_stays_quiet_below_seventy_percent() -> None:
     assert check(branch_count=5) == []
 

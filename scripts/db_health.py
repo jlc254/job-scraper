@@ -49,10 +49,15 @@ def _threshold_problem(
     critical_pct: int,
 ) -> str | None:
     """Return a threshold problem message, or None when under the warning line."""
-    pct = current / cap * 100
-    if pct >= critical_pct:
+    # Compare scaled usage against the scaled cap without dividing first, so an
+    # exact boundary (e.g. exactly 70% or 90%) is decided by integer/scaled
+    # arithmetic rather than floating-point division. The percentage is retained
+    # for display only.
+    if current * 100 >= cap * critical_pct:
+        pct = current / cap * 100
         return f"{label} critical: {current_text} of the {cap_text} cap ({pct:.0f}%)"
-    if pct >= warning_pct:
+    if current * 100 >= cap * warning_pct:
+        pct = current / cap * 100
         return f"{label} warning: {current_text} of the {cap_text} cap ({pct:.0f}%)"
     return None
 

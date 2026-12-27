@@ -263,12 +263,31 @@ delete_branch() {
 # Revalidate a candidate immediately before deletion: a PR opened or reopened after the
 # initial inventory must shield its preview branch. Fail closed: if the API call fails,
 # treat the branch as in use rather than risk deleting a live preview branch.
+# gh pr list does not accept --arg, so fetch the JSON and parse the owner match here.
 branch_has_open_pr() {
-  local branch="$1" count
-  count=$(gh pr list --repo "$github_repository" --head "$branch" --state open \
-    --json headRefName,headRepositoryOwner --arg owner "$github_repository_owner" \
-    --jq '[.[] | select(.headRepositoryOwner.login == $owner)] | length' 2>/dev/null) || return 0
-  [ "${count:-0}" -gt 0 ]
+  local branch="$1" out
+  out=$(gh pr list --repo "$github_repository" --head "$branch" --state open \
+    --json headRefName,headRepositoryOwner 2>/dev/null) || return 0
+  # If any returned open PR belongs to this repo, the branch is in use.
+  printf '%s' "$out" | python3 -c '
+import json
+import sys
+
+try:
+    payload = json.load(sys.stdin)
+except (json.JSONDecodeError, OSError):
+    sys.exit(1)
+if not isinstance(payload, list):
+    sys.exit(1)
+repo_owner = sys.argv[1]
+for pull_request in payload:
+    if not isinstance(pull_request, dict):
+        continue
+    head_repo = pull_request.get("headRepositoryOwner") or {}
+    if isinstance(head_repo, dict) and head_repo.get("login") == repo_owner:
+        sys.exit(0)
+sys.exit(1)
+' "$github_repository_owner"
 }
 
 collect_branches

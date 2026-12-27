@@ -132,12 +132,12 @@ def run(base: str, **overrides: str) -> subprocess.CompletedProcess[str]:
             '    if [ "${GH_FAIL:-0}" != "0" ]; then exit 1; fi\n'
             '    printf "%s" "${GH_OPEN_PRS:-[]}"\n'
             "    ;;\n"
-            '  *"--head "*)\n'
+            '  "pr list --repo owner/job-scraper --head "*"--state open --json headRefName,headRepositoryOwner")\n'
             '    if [ "${GH_FAIL:-0}" != "0" ]; then exit 1; fi\n'
             "    branch=${*#*--head }; branch=${branch%% *}\n"
             '    case ",${GH_KEEP_BRANCHES:-}," in\n'
-            '      *,${branch},*) printf "1" ;;\n'
-            '      *) printf "0";;\n'
+            '      *,${branch},*) printf \'%s\' \'[{"headRefName":"${branch}","headRepositoryOwner":{"login":"owner"}}]\' ;;\n'
+            "      *) printf '[]';;\n"
             "    esac\n"
             "    ;;\n"
             "  *) exit 64 ;;\n"
