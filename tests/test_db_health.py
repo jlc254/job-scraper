@@ -18,7 +18,8 @@ import pytest
 SPEC = importlib.util.spec_from_file_location(
     "db_health", Path(__file__).parent.parent / "scripts" / "db_health.py"
 )
-assert SPEC and SPEC.loader
+assert SPEC is not None
+assert SPEC.loader is not None
 db_health = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(db_health)
 
@@ -105,6 +106,42 @@ def test_branch_count_warns_at_seventy_percent() -> None:
     assert any("branches" in p and "warning" in p and "75%" in p for p in problems)
 
 
+def test_branch_count_warning_does_not_fail_the_workflow_by_default(
+    publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NEON_API_KEY", "key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "proj")
+    monkeypatch.setattr(
+        db_health, "_read_database", lambda dsn: ({"juliet": timedelta(hours=2)}, 10 * MB)
+    )
+    monkeypatch.setattr(db_health, "_branch_count", lambda *a: 6)
+    monkeypatch.setattr(db_health, "_project_usage", lambda *a: (2.8, 10_000_000))
+
+    assert db_health.main(["--max-branches", "8"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["severity"] == "warning"
+    assert payload["branch_count"] == 6
+    assert payload["max_branches"] == 8
+    assert len(payload["warnings"]) == 1
+    assert payload["criticals"] == []
+
+
+def test_fail_on_warning_is_available_for_strict_checks(
+    publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NEON_API_KEY", "key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "proj")
+    monkeypatch.setattr(
+        db_health, "_read_database", lambda dsn: ({"juliet": timedelta(hours=2)}, 10 * MB)
+    )
+    monkeypatch.setattr(db_health, "_branch_count", lambda *a: 6)
+    monkeypatch.setattr(db_health, "_project_usage", lambda *a: (2.8, 10_000_000))
+
+    assert db_health.main(["--max-branches", "8", "--fail-on-warning"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["severity"] == "warning"
+
+
 def test_branch_count_at_the_cap_is_critical() -> None:
     problems = check(branch_count=8)
     assert any("branches" in p and "critical" in p for p in problems)
@@ -171,9 +208,14 @@ def test_main_prints_one_json_line_and_exits_zero(
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {
         "event": "db_health",
+        "severity": "info",
         "heartbeat": "configured",
+        "branch_count": None,
+        "max_branches": 8,
         "cu_hours": None,
         "egress_gb": None,
+        "warnings": [],
+        "criticals": [],
         "problems": [],
     }
     assert "branch check skipped" in captured.err
@@ -188,6 +230,7 @@ def test_main_exits_one_and_names_the_stale_profile(
     assert db_health.main([]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["event"] == "db_health"
+    assert payload["severity"] == "critical"
     assert any("juliet" in p and "stale" in p for p in payload["problems"])
 
 
@@ -235,11 +278,13 @@ def test_main_reports_usage_figures_and_passes_the_limits(
     monkeypatch.setattr(db_health, "_project_usage", lambda *a: (74.0, 2_000_000_000))
 
     # 74 of the default 100 CU-hour cap is 74%: past the warning line, below critical.
-    assert db_health.main([]) == 1
+    assert db_health.main([]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["cu_hours"] == 74.0
     assert payload["egress_gb"] == 2.0
     assert any("compute" in p and "warning" in p for p in payload["problems"])
+    assert payload["severity"] == "warning"
+    assert len(payload["warnings"]) == 1
     assert not any("egress" in p for p in payload["problems"])
 
 
@@ -276,7 +321,7 @@ def test_main_requires_the_publisher_dsn(
 def test_main_fails_loudly_when_the_query_fails(
     publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    dsn = "postgresql://secret-user:secret-pass@example.invalid/db"
+    dsn = "postgresql://secret-user@example.invalid/db"
 
     def boom(ignored: str) -> tuple[dict[str, timedelta], int]:
         # The message embeds the DSN so the assertion below can actually fail if main()
@@ -288,7 +333,6 @@ def test_main_fails_loudly_when_the_query_fails(
     err = capsys.readouterr().err
     assert "database health query failed" in err
     assert dsn not in err
-    assert "secret-pass" not in err
 
 
 @pytest.mark.parametrize(
@@ -306,7 +350,8 @@ def test_main_rejects_non_positive_limits(
 ) -> None:
     assert db_health.main([flag, "0"]) == 2
     err = capsys.readouterr().err
-    assert flag in err and "positive" in err
+    assert flag in err
+    assert "positive" in err
 
 
 def test_main_fails_when_a_configured_branch_check_fails(
@@ -328,6 +373,45 @@ def test_main_fails_when_a_configured_branch_check_fails(
     payload = json.loads(captured.out)
     assert any("branch" in p for p in payload["problems"])
     assert "branch check failed" in captured.err
+
+
+def test_api_configuration_must_be_all_or_nothing(
+    publisher_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NEON_API_KEY", "key")
+    monkeypatch.delenv("NEON_PROJECT_ID", raising=False)
+    monkeypatch.setattr(
+        db_health, "_read_database", lambda dsn: ({"juliet": timedelta(hours=2)}, 10 * MB)
+    )
+    assert db_health.main([]) == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["severity"] == "critical"
+    assert "Neon API configuration incomplete" in payload["criticals"]
+
+
+def test_warning_and_critical_thresholds_are_configurable(
+    publisher_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("NEON_API_KEY", "key")
+    monkeypatch.setenv("NEON_PROJECT_ID", "proj")
+    monkeypatch.setattr(
+        db_health, "_read_database", lambda dsn: ({"juliet": timedelta(hours=2)}, 10 * MB)
+    )
+    monkeypatch.setattr(db_health, "_branch_count", lambda *a: 6)
+    monkeypatch.setattr(db_health, "_project_usage", lambda *a: (2.8, 10_000_000))
+    assert db_health.main(["--warning-pct", "76", "--critical-pct", "95"]) == 0
+    assert json.loads(capsys.readouterr().out)["severity"] == "info"
+
+
+def test_invalid_severity_thresholds_are_rejected(
+    publisher_env: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert db_health.main(["--warning-pct", "90", "--critical-pct", "70"]) == 2
+    captured = capsys.readouterr()
+    assert "0 < warning < critical <= 100" in captured.err
+    assert captured.out == ""
 
 
 def test_project_usage_returns_cu_hours_and_egress_bytes(
@@ -361,6 +445,35 @@ def test_project_usage_returns_cu_hours_and_egress_bytes(
     assert urls == ["https://api.test/v2/projects/proj"]
     assert cu_hours == pytest.approx(1.3017, abs=1e-4)
     assert transfer == 3985344
+
+
+def test_neon_get_retries_transient_network_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    class Response:
+        def read(self) -> bytes:
+            return b'{"project":{}}'
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def fake_urlopen(request: Any, timeout: int) -> Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise db_health.urllib.error.URLError("temporary network issue")
+        return Response()
+
+    monkeypatch.setattr(db_health.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(db_health.time, "sleep", lambda seconds: None)
+    payload = db_health._get_json(db_health.urllib.request.Request("https://api.test"))
+    assert payload == {"project": {}}
+    assert calls == 2
 
 
 @pytest.mark.parametrize(

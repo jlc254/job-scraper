@@ -40,12 +40,11 @@ REVIEWED_WORKFLOWS = {
     "deploy.yml",
     "preview.yml",
 }
-# Workflow-level permissions stay `contents: read` everywhere. A job may ask for one
-# extra read scope only when it is listed here, and only for the read the Action really
-# performs. gitleaks-action v3 lists a pull request's commits through the REST API, which
-# needs `pull-requests: read`; that is the whole reason for this single exception.
+# Workflow-level permissions stay `contents: read` everywhere. A job may ask for extra
+# read scopes only when it is listed here and only for the API access it really performs.
 JOB_PERMISSION_EXCEPTIONS = {
     ("ci.yml", "secrets"): {"contents": "read", "pull-requests": "read"},
+    ("cleanup-neon-preview.yml", "sweep"): {"contents": "read", "pull-requests": "read"},
 }
 
 
@@ -102,7 +101,7 @@ def test_least_privilege_and_no_dangerous_triggers() -> None:
             assert 0 < job["timeout-minutes"] <= 20, path.name
 
 
-def test_only_the_secret_scan_may_read_pull_requests() -> None:
+def test_only_allowlisted_jobs_may_read_pull_requests() -> None:
     # A per-job permission is the one place a workflow can widen its own grant, so the
     # exception list is the complete allowlist and nothing may widen it silently.
     for path in WORKFLOWS:
@@ -385,8 +384,7 @@ def test_the_preview_sweep_runs_weekly() -> None:
     # manual `workflow_dispatch` rerun with a stale default-branch selection must not get
     # another credential-bearing delete path.
     assert job["if"] == "github.event_name == 'schedule'"
-    # The workflow grant already applies; the job may restate it but must not widen it.
-    assert job.get("permissions", doc["permissions"]) == {"contents": "read"}
+    assert job["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert 0 < job["timeout-minutes"] <= 20
     checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout"))
     assert checkout["with"]["persist-credentials"] is False
@@ -394,6 +392,10 @@ def test_the_preview_sweep_runs_weekly() -> None:
     assert sweep["run"] == "bash scripts/neon_branch_sweep.sh"
     assert sweep["env"]["NEON_API_KEY"] == "${{ secrets.NEON_API_KEY }}"
     assert sweep["env"]["NEON_PROJECT_ID"] == "${{ secrets.NEON_PROJECT_ID }}"
+    assert sweep["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert sweep["env"]["GITHUB_REPOSITORY"] == "${{ github.repository }}"
+    assert sweep["env"]["CONFIRM_DELETE"] == "1"
+    assert doc["permissions"] == {"contents": "read"}
     # The scheduled sweep is the cleanup, not a report: leaving DRY_RUN set would let the
     # branch cap fill while the workflow stayed green.
     assert sweep["env"].get("DRY_RUN", "0") == "0"

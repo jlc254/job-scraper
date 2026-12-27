@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -122,20 +123,35 @@ def neon_api() -> Iterator[tuple[str, type[_NeonHandler]]]:
 
 
 def run(base: str, **overrides: str) -> subprocess.CompletedProcess[str]:
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "NEON_API_BASE": base,
-        "NEON_API_KEY": "k",
-        "NEON_PROJECT_ID": "prj_1",
-    }
-    env.update(overrides)
-    return subprocess.run(  # noqa: S603
-        ["bash", str(SCRIPT)],  # noqa: S607
-        capture_output=True,
-        text=True,
-        env={k: v for k, v in env.items() if v is not None},
-        timeout=30,
-    )
+    with tempfile.TemporaryDirectory() as directory:
+        gh = Path(directory) / "gh"
+        gh.write_text(
+            "#!/bin/sh\n"
+            'if [ "$*" != "pr list --repo owner/job-scraper --state open --limit 1000 '
+            '--json headRefName" ]; then exit 64; fi\n'
+            'if [ "${GH_FAIL:-0}" != "0" ]; then exit 1; fi\n'
+            'printf "%s" "${GH_OPEN_PRS:-[]}"\n',
+            encoding="utf-8",
+        )
+        gh.chmod(0o755)
+        path = overrides.pop("PATH", os.environ.get("PATH", ""))
+        env = {
+            "PATH": f"{directory}:{path}",
+            "NEON_API_BASE": base,
+            "NEON_API_KEY": "k",
+            "NEON_PROJECT_ID": "prj_1",
+            "GH_TOKEN": "gh-test",
+            "GITHUB_REPOSITORY": "owner/job-scraper",
+            "CONFIRM_DELETE": "1",
+        }
+        env.update(overrides)
+        return subprocess.run(  # noqa: S603
+            ["bash", str(SCRIPT)],  # noqa: S607
+            capture_output=True,
+            text=True,
+            env={k: v for k, v in env.items() if v is not None},
+            timeout=30,
+        )
 
 
 def branch(
@@ -206,6 +222,42 @@ def test_dry_run_reports_what_it_would_delete_and_deletes_nothing(
     # Nothing was deleted, so both branches are still there: the summary has to say 0,
     # not report the candidate as gone.
     assert "deleted=0 kept=2" in done.stdout
+
+
+def test_an_old_preview_branch_for_an_open_pr_is_kept(
+    neon_api: tuple[str, type[_NeonHandler]],
+) -> None:
+    base, handler = neon_api
+    handler.branches = [
+        branch("preview/active-pr", days_old=OLD_DAYS, branch_id="b1"),
+        branch("main", days_old=OLD_DAYS, branch_id="b2", default=True),
+    ]
+    done = run(base, GH_OPEN_PRS='[{"headRefName":"active-pr"}]')
+    assert done.returncode == 0, done.stderr
+    assert handler.deleted == []
+    assert "open pull request still uses this branch" in done.stdout
+
+
+def test_an_unavailable_open_pr_inventory_aborts_without_deleting(
+    neon_api: tuple[str, type[_NeonHandler]],
+) -> None:
+    base, handler = neon_api
+    handler.branches = [branch("preview/old", days_old=OLD_DAYS, branch_id="b1")]
+    done = run(base, GH_FAIL="1")
+    assert done.returncode == 1
+    assert handler.deleted == []
+    assert "refusing to sweep" in done.stderr
+
+
+def test_actual_deletion_requires_explicit_confirmation(
+    neon_api: tuple[str, type[_NeonHandler]],
+) -> None:
+    base, handler = neon_api
+    handler.branches = [branch("preview/old", days_old=OLD_DAYS, branch_id="b1")]
+    done = run(base, CONFIRM_DELETE="0")
+    assert done.returncode == 2
+    assert handler.deleted == []
+    assert "CONFIRM_DELETE=1" in done.stderr
 
 
 def test_finds_an_old_preview_listed_on_a_later_page(

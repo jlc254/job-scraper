@@ -61,6 +61,9 @@ jobs:
   sweep:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     # The sweep is the weekly scheduled cleanup. Without this guard it would also run
     # on pull_request: closed: fork PRs would fail on the missing API key, and same-repo
     # closures would execute the PR's own script with the production key.
@@ -75,4 +78,7 @@ jobs:
         env:
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
           NEON_PROJECT_ID: ${{ secrets.NEON_PROJECT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CONFIRM_DELETE: "1"
         run: bash scripts/neon_branch_sweep.sh
