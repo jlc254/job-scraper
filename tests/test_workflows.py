@@ -255,7 +255,7 @@ def test_database_health_runs_between_publish_and_the_failure_alert() -> None:
     assert health["timeout-minutes"] == 3
     assert health["run"] == (
         "python scripts/db_health.py --max-age-hours 26 --max-branches 8 "
-        "--max-storage-mb 700 --max-cu-hours 100 --max-transfer-gb 5"
+        "--max-storage-mb 700 --max-cu-hours 100 --max-transfer-gb 5 --fail-on-warning"
     )
     assert set(health["env"]) == {
         "NEON_DATABASE_URL_PUBLISHER",
